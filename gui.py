@@ -393,6 +393,33 @@ class AASPApp(tk.Tk):
                        lambda: self._init_session("--init-aasp", "AASP"),
                        BTN, BTN_HOVER).pack(anchor="w")
 
+        # Retenção de arquivos .txt
+        ret_card = _card_inner(None, "ARQUIVOS DE PUBLICAÇÕES (.TXT)")
+        ret_inner = tk.Frame(ret_card, bg=CARD)
+        ret_inner.pack(fill="x", padx=16, pady=12)
+
+        tk.Label(ret_inner,
+                 text="A cada execução, o app salva um arquivo .txt com as publicações do dia\n"
+                      "(usado para enviar à IA). Defina por quantos dias esses arquivos ficam\n"
+                      "guardados antes de serem apagados automaticamente.\n"
+                      "Use 0 para manter indefinidamente.",
+                 font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD, justify="left").pack(anchor="w", pady=(0, 10))
+
+        ret_row = tk.Frame(ret_inner, bg=CARD)
+        ret_row.pack(anchor="w")
+
+        tk.Label(ret_row, text="Manter por", font=FONT_MAIN, fg=TEXT, bg=CARD).pack(side="left")
+        self._ent_retention = tk.Entry(ret_row, font=FONT_MAIN, width=5,
+                                       bg="#2A2A2A", fg=TEXT, insertbackground=TEXT,
+                                       relief="flat", highlightthickness=1,
+                                       highlightcolor=ACCENT, highlightbackground="#444")
+        self._ent_retention.pack(side="left", padx=8)
+        tk.Label(ret_row, text="dias  (0 = nunca apagar)", font=FONT_MAIN,
+                 fg=TEXT_MUTED, bg=CARD).pack(side="left")
+
+        self._make_btn(ret_inner, "💾  Salvar", self._save_retention,
+                       BTN, BTN_HOVER).pack(anchor="w", pady=(10, 0))
+
         # Serviços de IA
         ai_card = _card_inner(None, "SERVIÇOS DE IA — CONFIGURAÇÃO DE SESSÕES")
         ai_inner = tk.Frame(ai_card, bg=CARD)
@@ -424,6 +451,7 @@ class AASPApp(tk.Tk):
             self._ent_cpf.insert(0, cfg["cpf"])
         if cfg.get("senha"):
             self._ent_senha.insert(0, cfg["senha"])
+        self._ent_retention.insert(0, str(cfg.get("txt_retention_days", 30)))
 
         tk.Frame(inner, bg=BG, height=20).pack()
 
@@ -756,6 +784,21 @@ class AASPApp(tk.Tk):
     <key>StandardErrorPath</key> <string>{BASE_DIR}/catchup_err.log</string>
 </dict>
 </plist>"""
+
+    def _save_retention(self):
+        val = self._ent_retention.get().strip()
+        try:
+            days = int(val)
+            if days < 0:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Valor inválido", "Digite um número inteiro maior ou igual a 0.")
+            return
+        save_config_fields(txt_retention_days=days)
+        if days == 0:
+            messagebox.showinfo("Retenção salva", "Os arquivos .txt serão mantidos indefinidamente.")
+        else:
+            messagebox.showinfo("Retenção salva", f"Arquivos .txt com mais de {days} dias serão apagados automaticamente na próxima execução.")
 
     def _save_schedule(self):
         agents = Path.home() / "Library" / "LaunchAgents"

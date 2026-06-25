@@ -476,6 +476,27 @@ def save_pubs_txt(pubs: List[Dict], avail: date, pub: date) -> Path:
     txt_path.write_text("\n".join(lines), encoding="utf-8")
     return txt_path
 
+def cleanup_old_txts() -> None:
+    """Remove arquivos .txt de publicações mais antigos que o prazo configurado."""
+    cfg = load_config()
+    days = int(cfg.get("txt_retention_days", 30))
+    if days <= 0:
+        return  # 0 = manter indefinidamente
+    cutoff = date.today() - timedelta(days=days)
+    removed = 0
+    for f in BASE_DIR.glob("publicacoes_*.txt"):
+        try:
+            # Nome: publicacoes_AAAA-MM-DD.txt
+            file_date = date.fromisoformat(f.stem.replace("publicacoes_", ""))
+            if file_date < cutoff:
+                f.unlink()
+                log.info(f"Arquivo removido (>{days} dias): {f.name}")
+                removed += 1
+        except Exception:
+            continue
+    if removed:
+        log.info(f"Limpeza: {removed} arquivo(s) .txt removido(s).")
+
 # ─── IA: Funções genéricas ────────────────────────────────────────────────────
 
 def _resp_js_for(service: str, prompt_start: str) -> str:
@@ -1477,6 +1498,8 @@ async def run(run_type: str, service: str = "claude") -> None:
     if service not in AI_SERVICES:
         log.error(f"Serviço de IA desconhecido: {service}. Use: {list(AI_SERVICES.keys())}")
         sys.exit(1)
+
+    cleanup_old_txts()  # remove .txt mais antigos que o prazo configurado
 
     today      = date.today()
     avail_date = today

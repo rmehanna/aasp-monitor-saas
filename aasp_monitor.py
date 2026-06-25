@@ -129,7 +129,7 @@ AI_SERVICES = {
             'button[aria-label*="stop"]',
             'button[data-testid*="stop"]',
         ],
-        "login_url_bad": ["/login", "sign-in", "?incognito="],
+        "login_url_bad": ["/login", "sign-in"],
         "file_input": ['input[type="file"]', 'input[accept*="text"]', 'input[accept]'],
         "file_btn":   ['button[aria-label*="ttach"]', 'button[aria-label*="ile"]',
                        'label[for*="file"]', '[data-testid*="attach"]'],
@@ -422,11 +422,21 @@ _PROMPT_CLAUDE = (
     "Estou anexando um arquivo .txt com as publicações expedidas em nome de Rogério, "
     "obtidas no site da AASP. Monte um arquivo em word (arquivo .docx) no qual constem "
     "todas as publicações. Não gere documentos em outros formatos (.html, .txt etc.). "
-    "O arquivo gerado deve estar esteticamente limpo e bem organizado visualmente. "
-    "Utilize fonte Tahoma, tamanho 11 e espaçamento 1,5 entre linhas. "
-    "Para cada publicação, use EXATAMENTE estes cabeçalhos de seção: "
-    "PUBLICAÇÃO N / Dados do Processo / Resumo da Decisão / Cliente de Rogério / Providências e Prazos. "
-    "NÃO use destaque em amarelo em nenhum trecho. "
+    "\n\nLAYOUT OBRIGATÓRIO DO ARQUIVO:\n"
+    "• Fonte: Tahoma, tamanho 11pt, espaçamento entre linhas 1,5.\n"
+    "• Margens: 2,54 cm em todos os lados.\n"
+    "• Cabeçalho do documento: texto 'PUBLICAÇÕES AASP' em Tahoma Bold 14pt, cor azul (#2E74B5).\n"
+    "• Linha de data logo abaixo do cabeçalho: Tahoma 9pt, cor cinza (#595959), com a data de disponibilização e data de publicação.\n"
+    "• Cada publicação começa com 'PUBLICAÇÃO N' (onde N é o número) em 13pt, cor preta.\n"
+    "• Dentro de cada publicação, use EXATAMENTE estes quatro cabeçalhos de seção em Tahoma 11pt, cor azul (#2E74B5):\n"
+    "  – Dados do Processo\n"
+    "  – Resumo da Decisão\n"
+    "  – Cliente de Rogério\n"
+    "  – Providências e Prazos\n"
+    "• Texto das seções: Tahoma 11pt, cor preta.\n"
+    "• Rodapé do documento: 'Documento gerado automaticamente...' em Tahoma 8pt, cor cinza claro (#A0A0A0).\n"
+    "• NÃO use destaque em amarelo em nenhum trecho.\n"
+    "• NÃO use negrito em excesso — apenas nos cabeçalhos de seção.\n\n"
     + _PROMPT_CORE
 )
 
@@ -860,11 +870,18 @@ async def try_download_artifact(page: Page, service: str, save_dir: Path) -> Opt
     Espera até 5 minutos pelo botão de download antes de desistir."""
     download_sels = {
         "claude": [
+            # Botão "Baixar" no card de arquivo dentro do chat (PT-BR)
+            'button:has-text("Baixar")',
+            # Ícone de download (↓) no header do painel de artefato
             'button[aria-label="Download"]',
+            'button[aria-label="Baixar"]',
             'button[aria-label*="Download"]',
+            'button[aria-label*="Baixar"]',
             'button[aria-label*="download"]',
             '[data-testid*="download"]',
+            '[data-testid*="baixar"]',
             'button[title*="Download"]',
+            'button[title*="Baixar"]',
             'button[title*="download"]',
         ],
         "chatgpt": [

@@ -135,10 +135,18 @@ class AASPApp(tk.Tk):
         nb.add(self._tab_log,    text="  Log  ")
 
         # Scroll global: roda do mouse rola o canvas da aba ativa
+        # No macOS, e.delta pode ser pequeno (3, -3) em vez de ±120;
+        # dividir por 120 arredonda para 0 → nada se move.
         self._active_canvas = None
         def _global_scroll(e):
             if self._active_canvas:
-                self._active_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+                delta = e.delta
+                if abs(delta) >= 120:
+                    units = -int(delta / 120)
+                else:
+                    units = -1 if delta > 0 else (1 if delta < 0 else 0)
+                if units:
+                    self._active_canvas.yview_scroll(units, "units")
         self.bind_all("<MouseWheel>", _global_scroll)
 
         def _on_tab_change(e):

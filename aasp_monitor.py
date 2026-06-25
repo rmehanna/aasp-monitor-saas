@@ -681,9 +681,34 @@ async def _file_confirmed_in_ui(page: Page) -> bool:
         return False
 
 async def _attach_chatgpt(page: Page, attach_file: Path) -> bool:
-    """Fluxo específico do ChatGPT: botão "+" → menu → 'Fazer upload' → file chooser."""
+    """Fluxo específico do ChatGPT: tenta input direto primeiro, depois menu "+" → upload."""
     label = "ChatGPT"
 
+    # ── Abordagem 0: input[type=file] oculto direto (mais confiável, não depende da UI)
+    try:
+        inputs = page.locator('input[type="file"]')
+        n = await inputs.count()
+        if n:
+            for idx in range(n):
+                try:
+                    fi = inputs.nth(idx)
+                    await fi.set_input_files(str(attach_file))
+                    log.info(f"[{label}] Arquivo enviado via input[type=file] direto (idx={idx}).")
+                    await asyncio.sleep(3)
+                    if await _file_confirmed_in_ui(page):
+                        log.info(f"[{label}] ✓ Arquivo confirmado na interface (método direto).")
+                        return True
+                    log.debug(f"[{label}] input direto idx={idx}: arquivo não confirmado, tentando próximo.")
+                except Exception as ex:
+                    log.debug(f"[{label}] input direto idx={idx} falhou: {ex}")
+        else:
+            log.debug(f"[{label}] Nenhum input[type=file] encontrado na página.")
+    except Exception as ex:
+        log.debug(f"[{label}] Falha ao buscar input[type=file]: {ex}")
+
+    log.info(f"[{label}] Método direto não funcionou — tentando menu '+' → upload...")
+
+    # ── Abordagem 1: botão "+" → menu → 'Fazer upload do computador' → file chooser
     # Seletores possíveis para o botão "+" de anexo (dentro do campo de input)
     attach_btn_sels = [
         'button[aria-label="Adicionar anexos"]',

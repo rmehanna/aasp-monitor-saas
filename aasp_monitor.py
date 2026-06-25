@@ -625,6 +625,93 @@ async def ai_new_conversation(page: Page, service: str) -> None:
     await asyncio.sleep(2)
     await _dismiss_overlays(page, service)
 
+async def _file_confirmed_in_ui(page: Page, filename: str) -> bool:
+    """Verifica se o arquivo aparece visualmente na interface (preview/thumbnail)."""
+    stem = Path(filename).stem.lower()  # ex: "publicacoes_2026-06-25"
+    try:
+        # Verifica se o nome do arquivo aparece em qualquer elemento visível da página
+        result = await page.evaluate(f"""() => {{
+            const name = '{stem}';
+            const all = document.querySelectorAll(
+                '[data-testid*="file"], [class*="attach"], [class*="upload"], ' +
+                '[class*="file"], [aria-label*="file"], [aria-label*="arquivo"], ' +
+                'img[alt], span, div, p'
+            );
+            for (const el of all) {{
+                const txt = (el.innerText || el.textContent || el.getAttribute('alt') || '').toLowerCase();
+                if (txt.includes(name) || txt.includes('.txt')) return true;
+            }}
+            return false;
+        }}""")
+        return bool(result)
+    except Exception:
+        return False
+
+async def _attach_and_verify(
+    page: Page, service: str, attach_file: Path, label: str, svc: dict
+) -> bool:
+    """Tenta anexar o arquivo e confirma que apareceu na interface.
+    Faz até 3 tentativas completas antes de desistir."""
+    filename = attach_file.name
+
+    for attempt in range(1, 4):
+        log.info(f"[{label}] Tentativa {attempt}/3 de anexar '{filename}'...")
+        attached = False
+
+        # Método A: input[type=file] direto (Playwright acessa mesmo se oculto)
+        for sel in svc["file_input"]:
+            try:
+                file_input = page.locator(sel).first
+                if await file_input.count():
+                    await file_input.set_input_files(str(attach_file))
+                    log.info(f"[{label}] set_input_files via '{sel}'.")
+                    attached = True
+                    break
+            except Exception as e:
+                log.debug(f"[{label}] Método A falhou ({sel}): {e}")
+
+        # Método B: clicar no botão de anexo → file chooser nativo
+        if not attached:
+            for btn_sel in svc["file_btn"]:
+                try:
+                    btn = page.locator(btn_sel).first
+                    if await btn.count() and await btn.is_visible():
+                        async with page.expect_file_chooser(timeout=8000) as fc_info:
+                            await btn.click()
+                        fc = await fc_info.value
+                        await fc.set_files(str(attach_file))
+                        log.info(f"[{label}] File chooser via '{btn_sel}'.")
+                        attached = True
+                        break
+                except Exception as e:
+                    log.debug(f"[{label}] Método B falhou ({btn_sel}): {e}")
+
+        if not attached:
+            log.warning(f"[{label}] Tentativa {attempt}: nenhum método de anexo funcionou.")
+            await asyncio.sleep(3)
+            continue
+
+        # Aguarda a interface processar e exibir o preview do arquivo (até 10s)
+        log.info(f"[{label}] Aguardando confirmação visual do arquivo na interface...")
+        for _ in range(10):
+            await asyncio.sleep(1)
+            if await _file_confirmed_in_ui(page, filename):
+                log.info(f"[{label}] ✓ Arquivo '{filename}' confirmado na interface.")
+                return True
+
+        # Confirmação falhou — tira screenshot para diagnóstico e tenta novamente
+        await page.screenshot(
+            path=str(BASE_DIR / f"debug_{service}_attach_{attempt}.png"), full_page=True
+        )
+        log.warning(
+            f"[{label}] Tentativa {attempt}: arquivo não apareceu na interface. "
+            f"Screenshot salvo: debug_{service}_attach_{attempt}.png"
+        )
+        await asyncio.sleep(2)
+
+    log.error(f"[{label}] Falha definitiva: arquivo não confirmado após 3 tentativas.")
+    return False
+
 async def _send_text_message(page: Page, service: str, input_el, text: str) -> None:
     """Digita e envia uma mensagem de texto puro no campo de input."""
     svc = AI_SERVICES[service]
@@ -678,45 +765,15 @@ async def ai_send_and_receive(
         await page.screenshot(path=str(BASE_DIR / f"debug_{service}_input.png"), full_page=True)
         raise RuntimeError(f"Campo de input do {label} não encontrado.")
 
-    # Anexa arquivo
+    # ── Anexa arquivo e CONFIRMA antes de colar o prompt ────────────────────
     if attach_file and attach_file.exists():
-        log.info(f"[{label}] Anexando arquivo: {attach_file.name}")
-        attached = False
+        confirmed = await _attach_and_verify(page, service, attach_file, label, svc)
+        if not confirmed:
+            log.error(f"[{label}] Arquivo NÃO confirmado na interface após todas as tentativas. Abortando.")
+            notify("AASP Monitor ❌", f"{label}: falha ao anexar .txt. Tente novamente.")
+            return ""
 
-        # Tentativa 1: input[type=file] direto (funciona mesmo oculto no Playwright)
-        for sel in svc["file_input"]:
-            try:
-                file_input = page.locator(sel).first
-                if await file_input.count():
-                    await file_input.set_input_files(str(attach_file))
-                    log.info(f"[{label}] Arquivo anexado via {sel}.")
-                    await asyncio.sleep(2)
-                    attached = True
-                    break
-            except Exception as e:
-                log.debug(f"[{label}] input direto falhou ({sel}): {e}")
-
-        # Tentativa 2: clicar no botão de anexo → file chooser nativo do OS
-        if not attached:
-            for btn_sel in svc["file_btn"]:
-                try:
-                    btn = page.locator(btn_sel).first
-                    if await btn.count() and await btn.is_visible():
-                        async with page.expect_file_chooser() as fc_info:
-                            await btn.click()
-                        fc = await fc_info.value
-                        await fc.set_files(str(attach_file))
-                        log.info(f"[{label}] Arquivo anexado via file chooser ({btn_sel}).")
-                        await asyncio.sleep(2)
-                        attached = True
-                        break
-                except Exception as e:
-                    log.debug(f"[{label}] file chooser falhou ({btn_sel}): {e}")
-
-        if not attached:
-            log.warning(f"[{label}] Não foi possível anexar o arquivo.")
-
-    # Cola o prompt
+    # Cola o prompt (só chega aqui se o arquivo foi confirmado ou não havia arquivo)
     log.info(f"[{label}] Colando prompt ({len(prompt_text)} chars)...")
     subprocess.run(["pbcopy"], input=prompt_text.encode("utf-8"), check=True)
     await input_el.click()

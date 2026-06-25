@@ -625,52 +625,168 @@ async def ai_new_conversation(page: Page, service: str) -> None:
     await asyncio.sleep(2)
     await _dismiss_overlays(page, service)
 
-async def _file_confirmed_in_ui(page: Page, filename: str) -> bool:
-    """Verifica se o arquivo aparece visualmente na interface (preview/thumbnail)."""
-    stem = Path(filename).stem.lower()  # ex: "publicacoes_2026-06-25"
+async def _file_confirmed_in_ui(page: Page) -> bool:
+    """Verifica se apareceu algum card/preview de arquivo na interface após o upload."""
     try:
-        # Verifica se o nome do arquivo aparece em qualquer elemento visível da página
-        result = await page.evaluate(f"""() => {{
-            const name = '{stem}';
-            const all = document.querySelectorAll(
-                '[data-testid*="file"], [class*="attach"], [class*="upload"], ' +
-                '[class*="file"], [aria-label*="file"], [aria-label*="arquivo"], ' +
-                'img[alt], span, div, p'
-            );
-            for (const el of all) {{
-                const txt = (el.innerText || el.textContent || el.getAttribute('alt') || '').toLowerCase();
-                if (txt.includes(name) || txt.includes('.txt')) return true;
-            }}
+        result = await page.evaluate("""() => {
+            // Procura elementos típicos de preview de arquivo (card de upload)
+            const sels = [
+                '[data-testid*="file-thumb"]',
+                '[data-testid*="attachment"]',
+                '[class*="FilePreview"]',
+                '[class*="file-preview"]',
+                '[class*="attachment"]',
+                '[class*="Attachment"]',
+                // Botão de remover anexo — aparece sempre que há um arquivo
+                'button[aria-label*="Remover"]',
+                'button[aria-label*="Remove"]',
+                'button[aria-label*="remov"]',
+                'button[aria-label*="Excluir anexo"]',
+                'button[aria-label*="Delete attachment"]',
+            ];
+            for (const s of sels) {
+                if (document.querySelector(s)) return true;
+            }
+            // Fallback: procura qualquer menção a .txt em elementos pequenos (cards)
+            const cards = document.querySelectorAll('span, p, div[class*="name"], div[class*="file"]');
+            for (const el of cards) {
+                const t = (el.innerText || '').toLowerCase();
+                if (t.includes('.txt') && t.length < 100) return true;
+            }
             return false;
-        }}""")
+        }""")
         return bool(result)
     except Exception:
         return False
 
+async def _attach_chatgpt(page: Page, attach_file: Path) -> bool:
+    """Fluxo específico do ChatGPT: botão "+" → menu → 'Fazer upload' → file chooser."""
+    label = "ChatGPT"
+
+    # Seletores possíveis para o botão "+" de anexo (dentro do campo de input)
+    attach_btn_sels = [
+        'button[aria-label="Adicionar anexos"]',
+        'button[aria-label="Adicionar anexo"]',
+        'button[aria-label="Add attachments"]',
+        'button[aria-label="Attach files"]',
+        'button[aria-label*="nexo"]',
+        'button[aria-label*="ttach"]',
+        'button[aria-label*="Upload"]',
+        # Botão "+" visível no canto esquerdo do campo (sem aria-label específico)
+        'div[class*="composer"] button:first-of-type',
+        'form button:first-of-type',
+    ]
+
+    # Textos do item de menu "Fazer upload do computador"
+    upload_menu_texts = [
+        "Fazer upload do computador",
+        "Upload from computer",
+        "Upload from Computer",
+        "Computador",
+        "Computer",
+        "Fazer upload",
+    ]
+
+    for attempt in range(1, 4):
+        log.info(f"[{label}] Tentativa {attempt}/3 de anexar '{attach_file.name}'...")
+
+        # Passo 1: clicar no botão "+" para abrir o menu de anexo
+        btn_clicked = False
+        for sel in attach_btn_sels:
+            try:
+                btn = page.locator(sel).first
+                if await btn.count() and await btn.is_visible(timeout=2000):
+                    await btn.click()
+                    log.info(f"[{label}] Botão de anexo clicado: '{sel}'.")
+                    btn_clicked = True
+                    break
+            except Exception as e:
+                log.debug(f"[{label}] Botão '{sel}' falhou: {e}")
+
+        if not btn_clicked:
+            log.warning(f"[{label}] Tentativa {attempt}: botão '+' não encontrado.")
+            await asyncio.sleep(2)
+            continue
+
+        # Passo 2: aguardar o menu aparecer e clicar em "Fazer upload"
+        await asyncio.sleep(1)
+        menu_clicked = False
+        for txt in upload_menu_texts:
+            try:
+                item = page.get_by_text(txt, exact=False).first
+                if await item.count() and await item.is_visible(timeout=3000):
+                    async with page.expect_file_chooser(timeout=8000) as fc_info:
+                        await item.click()
+                    fc = await fc_info.value
+                    await fc.set_files(str(attach_file))
+                    log.info(f"[{label}] Arquivo enviado via menu '{txt}'.")
+                    menu_clicked = True
+                    break
+            except Exception as e:
+                log.debug(f"[{label}] Menu '{txt}' falhou: {e}")
+
+        if not menu_clicked:
+            # Menu não apareceu — tenta file chooser direto do botão (sem menu)
+            log.debug(f"[{label}] Menu não apareceu. Tentando file chooser direto...")
+            try:
+                fi = page.locator('input[type="file"]').first
+                if await fi.count():
+                    await fi.set_input_files(str(attach_file))
+                    log.info(f"[{label}] Arquivo enviado via input[type=file] direto.")
+                    menu_clicked = True
+            except Exception as e:
+                log.debug(f"[{label}] input direto também falhou: {e}")
+
+        if not menu_clicked:
+            await page.screenshot(
+                path=str(BASE_DIR / f"debug_chatgpt_attach_{attempt}.png"), full_page=True
+            )
+            log.warning(f"[{label}] Tentativa {attempt} falhou. Screenshot salvo.")
+            await asyncio.sleep(2)
+            continue
+
+        # Passo 3: confirma que o card de upload apareceu (até 12s)
+        log.info(f"[{label}] Aguardando preview do arquivo na interface...")
+        for _ in range(12):
+            await asyncio.sleep(1)
+            if await _file_confirmed_in_ui(page):
+                log.info(f"[{label}] ✓ Arquivo confirmado na interface.")
+                return True
+
+        await page.screenshot(
+            path=str(BASE_DIR / f"debug_chatgpt_attach_{attempt}.png"), full_page=True
+        )
+        log.warning(f"[{label}] Tentativa {attempt}: preview não apareceu. Screenshot salvo.")
+        await asyncio.sleep(2)
+
+    log.error(f"[{label}] Falha definitiva após 3 tentativas.")
+    return False
+
 async def _attach_and_verify(
     page: Page, service: str, attach_file: Path, label: str, svc: dict
 ) -> bool:
-    """Tenta anexar o arquivo e confirma que apareceu na interface.
-    Faz até 3 tentativas completas antes de desistir."""
-    filename = attach_file.name
+    """Tenta anexar o arquivo e confirma que apareceu na interface."""
+    # ChatGPT usa menu de duas etapas — fluxo específico
+    if service == "chatgpt":
+        return await _attach_chatgpt(page, attach_file)
 
+    # Demais serviços: input direto ou file chooser via botão
+    filename = attach_file.name
     for attempt in range(1, 4):
         log.info(f"[{label}] Tentativa {attempt}/3 de anexar '{filename}'...")
         attached = False
 
-        # Método A: input[type=file] direto (Playwright acessa mesmo se oculto)
         for sel in svc["file_input"]:
             try:
-                file_input = page.locator(sel).first
-                if await file_input.count():
-                    await file_input.set_input_files(str(attach_file))
-                    log.info(f"[{label}] set_input_files via '{sel}'.")
+                fi = page.locator(sel).first
+                if await fi.count():
+                    await fi.set_input_files(str(attach_file))
+                    log.info(f"[{label}] Arquivo anexado via '{sel}'.")
                     attached = True
                     break
             except Exception as e:
-                log.debug(f"[{label}] Método A falhou ({sel}): {e}")
+                log.debug(f"[{label}] input falhou ({sel}): {e}")
 
-        # Método B: clicar no botão de anexo → file chooser nativo
         if not attached:
             for btn_sel in svc["file_btn"]:
                 try:
@@ -680,36 +796,30 @@ async def _attach_and_verify(
                             await btn.click()
                         fc = await fc_info.value
                         await fc.set_files(str(attach_file))
-                        log.info(f"[{label}] File chooser via '{btn_sel}'.")
+                        log.info(f"[{label}] Arquivo anexado via file chooser ({btn_sel}).")
                         attached = True
                         break
                 except Exception as e:
-                    log.debug(f"[{label}] Método B falhou ({btn_sel}): {e}")
+                    log.debug(f"[{label}] file chooser falhou ({btn_sel}): {e}")
 
         if not attached:
-            log.warning(f"[{label}] Tentativa {attempt}: nenhum método de anexo funcionou.")
+            log.warning(f"[{label}] Tentativa {attempt}: nenhum método funcionou.")
             await asyncio.sleep(3)
             continue
 
-        # Aguarda a interface processar e exibir o preview do arquivo (até 10s)
-        log.info(f"[{label}] Aguardando confirmação visual do arquivo na interface...")
         for _ in range(10):
             await asyncio.sleep(1)
-            if await _file_confirmed_in_ui(page, filename):
-                log.info(f"[{label}] ✓ Arquivo '{filename}' confirmado na interface.")
+            if await _file_confirmed_in_ui(page):
+                log.info(f"[{label}] ✓ Arquivo confirmado na interface.")
                 return True
 
-        # Confirmação falhou — tira screenshot para diagnóstico e tenta novamente
         await page.screenshot(
             path=str(BASE_DIR / f"debug_{service}_attach_{attempt}.png"), full_page=True
         )
-        log.warning(
-            f"[{label}] Tentativa {attempt}: arquivo não apareceu na interface. "
-            f"Screenshot salvo: debug_{service}_attach_{attempt}.png"
-        )
+        log.warning(f"[{label}] Tentativa {attempt}: preview não apareceu. Screenshot salvo.")
         await asyncio.sleep(2)
 
-    log.error(f"[{label}] Falha definitiva: arquivo não confirmado após 3 tentativas.")
+    log.error(f"[{label}] Falha definitiva após 3 tentativas.")
     return False
 
 async def _send_text_message(page: Page, service: str, input_el, text: str) -> None:
@@ -1432,6 +1542,12 @@ async def run(run_type: str, service: str = "claude") -> None:
             await ctx.close()
 
     # ── 4. Usar artefato (Claude) ou gerar DOCX localmente ───────────────────
+    # Aborta se a IA não retornou resposta (ex: falha no anexo do arquivo)
+    if not response and not (service == "claude" and downloaded and downloaded.exists()):
+        log.error("Resposta vazia da IA — análise abortada sem gerar relatório.")
+        notify("AASP Monitor ❌", f"{ai_label}: análise não concluída (resposta vazia).")
+        return
+
     ts     = datetime.now().strftime("%Y-%m-%d_%H-%M")
     suffix = "manha" if run_type == "morning" else "tarde"
     final_path = OUTPUT_DIR / f"AASP_{ts}_{suffix}.docx"

@@ -1,0 +1,815 @@
+#!/usr/bin/env python3
+"""
+AASP Monitor — Interface Gráfica
+"""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import messagebox, ttk
+from pathlib import Path
+
+BASE_DIR    = Path.home() / "Library" / "Application Support" / "AASPMonitor"
+CONFIG_FILE = BASE_DIR / "config.json"
+LOG_FILE    = BASE_DIR / "aasp_monitor.log"
+VENV_PY     = BASE_DIR / "venv" / "bin" / "python3"
+MAIN_SCRIPT = BASE_DIR / "aasp_monitor.py"
+OUTPUT_DIR  = Path.home() / "Downloads"
+SESSIONS_DIR = BASE_DIR / "sessions"
+
+# ─── Serviços de IA disponíveis ───────────────────────────────────────────────
+AI_SERVICES = [
+    ("claude",   "Claude.ai",  "--init-claude"),
+    ("chatgpt",  "ChatGPT",    "--init-chatgpt"),
+    ("gemini",   "Gemini",     "--init-gemini"),
+    ("deepseek", "DeepSeek",   "--init-deepseek"),
+]
+
+# ─── Cores e fontes — Paleta AASP ────────────────────────────────────────────
+BG          = "#1A1A1A"
+CARD        = "#2A2020"
+ACCENT      = "#D9001A"
+ACCENT2     = "#B5001A"
+BTN         = "#D9001A"
+BTN_HOVER   = "#B5001A"
+DANGER      = "#FF4444"
+DANGER_H    = "#CC2222"
+WARNING     = "#E67E22"
+WARNING_H   = "#CA6F1E"
+TEXT        = "#F5F5F5"
+TEXT_MUTED  = "#999999"
+SUCCESS     = "#2ECC71"
+FONT_MAIN   = ("SF Pro Display", 13)
+FONT_BOLD   = ("SF Pro Display", 13, "bold")
+FONT_TITLE  = ("SF Pro Display", 20, "bold")
+FONT_SMALL  = ("SF Pro Display", 11)
+FONT_MONO   = ("Menlo", 11)
+
+
+def load_config():
+    if CONFIG_FILE.exists():
+        try:
+            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def save_config_fields(**fields):
+    """Salva campos no config preservando os existentes."""
+    cfg = load_config()
+    cfg.update(fields)
+    CONFIG_FILE.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    CONFIG_FILE.chmod(0o600)
+
+
+def is_installed() -> bool:
+    return VENV_PY.exists()
+
+
+def is_configured() -> bool:
+    cfg = load_config()
+    return bool(cfg.get("cpf") and cfg.get("senha"))
+
+
+def session_exists(service: str) -> bool:
+    """Verifica se a sessão do serviço já foi configurada."""
+    session_path = SESSIONS_DIR / service / "Default"
+    return session_path.exists()
+
+
+# ─── Janela principal ──────────────────────────────────────────────────────────
+class AASPApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("AASP Monitor")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self._running_proc = None
+        self._ai_var = tk.StringVar(value=load_config().get("ai_service", "claude"))
+        self._build_ui()
+        self._refresh_status()
+        self.update_idletasks()
+        w, h = 820, 700
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        self.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
+
+    # ── Construção da UI ──────────────────────────────────────────────────────
+    def _build_ui(self):
+        header = tk.Frame(self, bg=ACCENT, height=70)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+
+        tk.Label(header, text="⚖  AASP Monitor",
+                 font=FONT_TITLE, fg="white", bg=ACCENT).pack(side="left", padx=24, pady=14)
+
+        self._status_dot = tk.Label(header, text="●", font=("SF Pro Display", 18),
+                                    fg=SUCCESS, bg=ACCENT)
+        self._status_dot.pack(side="right", padx=8)
+        self._status_lbl = tk.Label(header, text="Pronto",
+                                    font=FONT_MAIN, fg="white", bg=ACCENT)
+        self._status_lbl.pack(side="right", padx=4)
+
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("TNotebook",     background=BG, borderwidth=0)
+        style.configure("TNotebook.Tab", background=CARD, foreground=TEXT_MUTED,
+                        font=FONT_BOLD, padding=[18, 8])
+        style.map("TNotebook.Tab",
+                  background=[("selected", ACCENT)],
+                  foreground=[("selected", "white")])
+
+        nb = ttk.Notebook(self)
+        nb.pack(fill="both", expand=True)
+
+        self._tab_main   = self._build_tab_main(nb)
+        self._tab_config = self._build_tab_config(nb)
+        self._tab_log    = self._build_tab_log(nb)
+
+        nb.add(self._tab_main,   text="  Execução  ")
+        nb.add(self._tab_config, text="  Configurações  ")
+        nb.add(self._tab_log,    text="  Log  ")
+
+        # Scroll global: roda do mouse rola o canvas da aba ativa
+        self._active_canvas = None
+        def _global_scroll(e):
+            if self._active_canvas:
+                self._active_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+        self.bind_all("<MouseWheel>", _global_scroll)
+
+        def _on_tab_change(e):
+            idx = nb.index(nb.select())
+            canvases = [self._canvas_main, self._canvas_config, None]
+            self._active_canvas = canvases[idx] if idx < len(canvases) else None
+        nb.bind("<<NotebookTabChanged>>", _on_tab_change)
+        # Define o canvas inicial (aba 0 = Execução)
+        self.after(50, lambda: setattr(self, "_active_canvas", self._canvas_main))
+
+    def _card(self, parent, title=""):
+        outer = tk.Frame(parent, bg=BG)
+        outer.pack(fill="x", padx=20, pady=(14, 0))
+        frame = tk.Frame(outer, bg=CARD, bd=0)
+        frame.pack(fill="x")
+        if title:
+            tk.Label(frame, text=title, font=FONT_BOLD,
+                     fg=TEXT_MUTED, bg=CARD).pack(anchor="w", padx=16, pady=(12, 4))
+        return frame
+
+    # ── Aba Execução ──────────────────────────────────────────────────────────
+    def _build_tab_main(self, nb):
+        tab = tk.Frame(nb, bg=BG)
+
+        canvas = tk.Canvas(tab, bg=BG, highlightthickness=0)
+        self._canvas_main = canvas
+        scrollbar = ttk.Scrollbar(tab, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        inner = tk.Frame(canvas, bg=BG)
+        canvas_window = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def _on_frame_configure(e):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+        def _on_canvas_configure(e):
+            canvas.itemconfig(canvas_window, width=e.width)
+
+        inner.bind("<Configure>", _on_frame_configure)
+        canvas.bind("<Configure>", _on_canvas_configure)
+
+        _orig_card = self._card
+        def _card_inner(parent_ignored, title=""):
+            return _orig_card(inner, title)
+
+        self._alert_frame = tk.Frame(inner, bg=BG)
+        self._alert_frame.pack(fill="x", padx=20, pady=(16, 0))
+
+        # Seletor de IA
+        ai_card = _card_inner(None, "SERVIÇO DE IA")
+        ai_inner = tk.Frame(ai_card, bg=CARD)
+        ai_inner.pack(fill="x", padx=16, pady=12)
+
+        tk.Label(ai_inner, text="Escolha a IA para esta análise:",
+                 font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD).pack(anchor="w", pady=(0, 8))
+
+        self._ai_radio_frame = tk.Frame(ai_inner, bg=CARD)
+        self._ai_radio_frame.pack(anchor="w")
+        self._build_ai_radios()
+
+        # Botões de execução
+        card = _card_inner(None, "EXECUÇÃO MANUAL")
+        btn_frame = tk.Frame(card, bg=CARD)
+        btn_frame.pack(fill="x", padx=16, pady=12)
+
+        self._btn_morning = self._big_button(
+            btn_frame, "🌅  Rodar Agora — Manhã",
+            "Coleta e analisa TODAS as publicações do dia",
+            ACCENT, lambda: self._run("morning")
+        )
+        self._btn_morning.pack(side="left", expand=True, fill="x", padx=(0, 8))
+
+        self._btn_afternoon = self._big_button(
+            btn_frame, "🌆  Rodar Agora — Tarde",
+            "Coleta apenas publicações NOVAS",
+            ACCENT2, lambda: self._run("afternoon")
+        )
+        self._btn_afternoon.pack(side="left", expand=True, fill="x", padx=(8, 0))
+
+        # Agendamento
+        sched_card = _card_inner(None, "AGENDAMENTO AUTOMÁTICO")
+        sched_inner = tk.Frame(sched_card, bg=CARD)
+        sched_inner.pack(fill="x", padx=16, pady=12)
+
+        self._var_morning   = tk.BooleanVar(value=False)
+        self._var_afternoon = tk.BooleanVar(value=False)
+
+        row_m = tk.Frame(sched_inner, bg=CARD)
+        row_m.pack(anchor="w", pady=3)
+        tk.Checkbutton(row_m, variable=self._var_morning,
+                       font=FONT_MAIN, fg=TEXT, bg=CARD,
+                       activebackground=CARD, selectcolor="#1A1A1A",
+                       text="  🕣  07:30  —  Análise matutina completa"
+                       ).pack(side="left")
+
+        row_a = tk.Frame(sched_inner, bg=CARD)
+        row_a.pack(anchor="w", pady=3)
+        tk.Checkbutton(row_a, variable=self._var_afternoon,
+                       font=FONT_MAIN, fg=TEXT, bg=CARD,
+                       activebackground=CARD, selectcolor="#1A1A1A",
+                       text="  🕓  16:00  —  Análise vespertina (publicações novas)"
+                       ).pack(side="left")
+
+        self._lbl_sched_status = tk.Label(sched_inner,
+            text="", font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD)
+        self._lbl_sched_status.pack(anchor="w", pady=(6, 0))
+
+        btn_sched = tk.Frame(sched_inner, bg=CARD)
+        btn_sched.pack(anchor="w", pady=(10, 0))
+        self._make_btn(btn_sched, "💾  Salvar Agendamento", self._save_schedule,
+                       BTN, BTN_HOVER).pack(side="left")
+
+        # Últimos relatórios
+        reports_card = _card_inner(None, "ÚLTIMOS RELATÓRIOS")
+        self._reports_frame = tk.Frame(reports_card, bg=CARD)
+        self._reports_frame.pack(fill="x", padx=16, pady=12)
+        self._refresh_reports()
+
+        tk.Frame(inner, bg=BG, height=20).pack()
+        return tab
+
+    def _build_ai_radios(self):
+        """Reconstrói os radio buttons de seleção de IA."""
+        for w in self._ai_radio_frame.winfo_children():
+            w.destroy()
+
+        for key, label, _ in AI_SERVICES:
+            configured = session_exists(key)
+            dot_color  = SUCCESS if configured else "#555555"
+            state      = "normal" if configured else "disabled"
+
+            col = tk.Frame(self._ai_radio_frame, bg=CARD)
+            col.pack(side="left", padx=(0, 20))
+
+            tk.Label(col, text="●", font=("SF Pro Display", 10),
+                     fg=dot_color, bg=CARD).pack(side="left", padx=(0, 4))
+
+            rb = tk.Radiobutton(
+                col, text=label, variable=self._ai_var, value=key,
+                font=FONT_SMALL, fg=TEXT if configured else TEXT_MUTED,
+                bg=CARD, activebackground=CARD,
+                selectcolor=CARD, state=state,
+                command=self._save_ai_choice,
+            )
+            rb.pack(side="left")
+
+        # Se a IA selecionada não está mais disponível, volta para claude
+        current = self._ai_var.get()
+        if not session_exists(current):
+            # Busca a primeira configurada
+            for key, _, _ in AI_SERVICES:
+                if session_exists(key):
+                    self._ai_var.set(key)
+                    break
+
+    def _save_ai_choice(self):
+        save_config_fields(ai_service=self._ai_var.get())
+
+    def _big_button(self, parent, label, subtitle, color, cmd):
+        frame = tk.Frame(parent, bg=color, cursor="hand2")
+        frame.bind("<Button-1>", lambda e: cmd())
+        tk.Label(frame, text=label, font=FONT_BOLD, fg="white",
+                 bg=color).pack(anchor="w", padx=14, pady=(12, 2))
+        tk.Label(frame, text=subtitle, font=FONT_SMALL, fg="white",
+                 bg=color, wraplength=240, justify="left").pack(anchor="w", padx=14, pady=(0, 12))
+        for w in frame.winfo_children():
+            w.bind("<Button-1>", lambda e: cmd())
+        return frame
+
+    def _make_btn(self, parent, text, cmd, bg, hover):
+        frame = tk.Frame(parent, bg=bg, cursor="hand2")
+        lbl = tk.Label(frame, text=text, font=FONT_SMALL, fg="white",
+                       bg=bg, padx=14, pady=7)
+        lbl.pack()
+        def on_enter(e): frame.config(bg=hover); lbl.config(bg=hover)
+        def on_leave(e): frame.config(bg=bg);    lbl.config(bg=bg)
+        for w in (frame, lbl):
+            w.bind("<Button-1>", lambda e: cmd())
+            w.bind("<Enter>", on_enter)
+            w.bind("<Leave>", on_leave)
+        return frame
+
+    # ── Aba Configurações ─────────────────────────────────────────────────────
+    def _build_tab_config(self, nb):
+        tab = tk.Frame(nb, bg=BG)
+
+        # Canvas com scrollbar para permitir rolagem
+        canvas = tk.Canvas(tab, bg=BG, highlightthickness=0)
+        self._canvas_config = canvas
+        scrollbar = ttk.Scrollbar(tab, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        inner = tk.Frame(canvas, bg=BG)
+        canvas_window = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def _on_frame_configure(e):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+        def _on_canvas_configure(e):
+            canvas.itemconfig(canvas_window, width=e.width)
+
+        inner.bind("<Configure>", _on_frame_configure)
+        canvas.bind("<Configure>", _on_canvas_configure)
+
+        # Redireciona _card para usar inner em vez de tab
+        _orig_card = self._card
+        def _card_inner(parent_ignored, title=""):
+            return _orig_card(inner, title)
+
+        # Credenciais AASP
+        card = _card_inner(None, "CREDENCIAIS DO PORTAL AASP")
+        form = tk.Frame(card, bg=CARD)
+        form.pack(fill="x", padx=16, pady=12)
+
+        tk.Label(form, text="CPF (portal AASP):", font=FONT_MAIN,
+                 fg=TEXT, bg=CARD).grid(row=0, column=0, sticky="w", pady=6)
+        self._ent_cpf = tk.Entry(form, font=FONT_MAIN, width=30,
+                                  bg="#3A2020", fg=TEXT, insertbackground=TEXT,
+                                  relief="flat", bd=6)
+        self._ent_cpf.grid(row=0, column=1, sticky="w", padx=(12, 0), pady=6)
+
+        tk.Label(form, text="Senha:", font=FONT_MAIN,
+                 fg=TEXT, bg=CARD).grid(row=1, column=0, sticky="w", pady=6)
+        self._ent_senha = tk.Entry(form, font=FONT_MAIN, width=30, show="●",
+                                    bg="#3A2020", fg=TEXT, insertbackground=TEXT,
+                                    relief="flat", bd=6)
+        self._ent_senha.grid(row=1, column=1, sticky="w", padx=(12, 0), pady=6)
+
+        self._var_show = tk.BooleanVar(value=False)
+        tk.Checkbutton(form, text="Mostrar senha", variable=self._var_show,
+                       command=self._toggle_senha, font=FONT_SMALL,
+                       fg=TEXT_MUTED, bg=CARD, activebackground=CARD,
+                       selectcolor=CARD).grid(row=2, column=1, sticky="w", padx=(12, 0))
+
+        self._make_btn(form, "💾  Salvar Credenciais", self._save_credentials,
+                       BTN, BTN_HOVER).grid(row=3, column=1, sticky="w",
+                                            padx=(12, 0), pady=(14, 0))
+
+        # Configuração do portal AASP
+        aasp_sess = _card_inner(None, "PORTAL AASP — SESSÃO DO BROWSER")
+        aasp_inner = tk.Frame(aasp_sess, bg=CARD)
+        aasp_inner.pack(fill="x", padx=16, pady=12)
+
+        tk.Label(aasp_inner,
+                 text="Configure a sessão de login do portal AASP (fazer apenas 1 vez).",
+                 font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD).pack(anchor="w", pady=(0, 8))
+
+        self._make_btn(aasp_inner, "🔐  Configurar sessão AASP",
+                       lambda: self._init_session("--init-aasp", "AASP"),
+                       BTN, BTN_HOVER).pack(anchor="w")
+
+        # Serviços de IA
+        ai_card = _card_inner(None, "SERVIÇOS DE IA — CONFIGURAÇÃO DE SESSÕES")
+        ai_inner = tk.Frame(ai_card, bg=CARD)
+        ai_inner.pack(fill="x", padx=16, pady=12)
+
+        tk.Label(ai_inner,
+                 text="Configure cada IA que deseja usar. Após configurar, ela ficará disponível\n"
+                      "para seleção na aba Execução.  ● verde = pronto  ● cinza = não configurado",
+                 font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD, justify="left").pack(anchor="w", pady=(0, 10))
+
+        self._ai_status_frame = tk.Frame(ai_inner, bg=CARD)
+        self._ai_status_frame.pack(fill="x")
+        self._build_ai_config_rows()
+
+        # Instalação
+        inst_card = _card_inner(None, "INSTALAÇÃO DE DEPENDÊNCIAS")
+        inst_inner = tk.Frame(inst_card, bg=CARD)
+        inst_inner.pack(fill="x", padx=16, pady=12)
+
+        self._lbl_install = tk.Label(inst_inner,
+            text="", font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD)
+        self._lbl_install.pack(anchor="w")
+
+        self._make_btn(inst_inner, "⚙  Instalar / Reinstalar Dependências",
+                       self._run_install, WARNING, WARNING_H).pack(anchor="w", pady=(10, 0))
+
+        cfg = load_config()
+        if cfg.get("cpf"):
+            self._ent_cpf.insert(0, cfg["cpf"])
+        if cfg.get("senha"):
+            self._ent_senha.insert(0, cfg["senha"])
+
+        tk.Frame(inner, bg=BG, height=20).pack()
+
+        return tab
+
+    def _build_ai_config_rows(self):
+        for w in self._ai_status_frame.winfo_children():
+            w.destroy()
+
+        for key, label, init_flag in AI_SERVICES:
+            configured = session_exists(key)
+            dot_color  = SUCCESS if configured else "#555555"
+            status_txt = "Configurado" if configured else "Não configurado"
+
+            row = tk.Frame(self._ai_status_frame, bg=CARD)
+            row.pack(fill="x", pady=4)
+
+            tk.Label(row, text="●", font=("SF Pro Display", 12),
+                     fg=dot_color, bg=CARD).pack(side="left", padx=(0, 6))
+            tk.Label(row, text=f"{label}  —  {status_txt}",
+                     font=FONT_SMALL, fg=TEXT if configured else TEXT_MUTED,
+                     bg=CARD, width=30, anchor="w").pack(side="left")
+
+            btn_txt = "✅  OK" if configured else f"🔑  Configurar {label}"
+            btn_bg  = "#2A5C2A" if configured else BTN
+            btn_hov = "#1E4A1E" if configured else BTN_HOVER
+
+            self._make_btn(row, btn_txt,
+                           lambda f=init_flag, l=label: self._init_session(f, l),
+                           btn_bg, btn_hov).pack(side="right")
+
+    # ── Aba Log ───────────────────────────────────────────────────────────────
+    def _build_tab_log(self, nb):
+        tab = tk.Frame(nb, bg=BG)
+
+        header = tk.Frame(tab, bg=BG)
+        header.pack(fill="x", padx=20, pady=(14, 6))
+        tk.Label(header, text="Log de execução em tempo real",
+                 font=FONT_BOLD, fg=TEXT_MUTED, bg=BG).pack(side="left")
+        self._make_btn(header, "Limpar", self._clear_log,
+                       DANGER, DANGER_H).pack(side="right")
+
+        frame = tk.Frame(tab, bg=CARD)
+        frame.pack(fill="both", expand=True, padx=20, pady=(0, 20))
+
+        self._log_text = tk.Text(frame, font=FONT_MONO, bg="#0D0D0D", fg="#00FF99",
+                                  insertbackground=TEXT, relief="flat", bd=0,
+                                  wrap="word", state="disabled")
+        scrollbar = ttk.Scrollbar(frame, command=self._log_text.yview)
+        self._log_text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self._log_text.pack(fill="both", expand=True, padx=2, pady=2)
+
+        return tab
+
+    # ── Lógica ────────────────────────────────────────────────────────────────
+    def _refresh_status(self):
+        installed  = is_installed()
+        configured = is_configured()
+
+        for w in self._alert_frame.winfo_children():
+            w.destroy()
+
+        if not installed:
+            self._alert(self._alert_frame, "⚠  Dependências não instaladas.",
+                        "Vá em Configurações → Instalar Dependências.", WARNING)
+        if not configured:
+            self._alert(self._alert_frame, "⚠  Credenciais não configuradas.",
+                        "Vá em Configurações e preencha CPF e senha.", DANGER)
+
+        if hasattr(self, "_lbl_install"):
+            self._lbl_install.config(
+                text="✅  Dependências instaladas." if installed
+                     else "❌  Dependências não instaladas. Clique abaixo para instalar.",
+                fg=SUCCESS if installed else DANGER
+            )
+
+        # Atualiza indicadores de IA
+        if hasattr(self, "_ai_radio_frame"):
+            self._build_ai_radios()
+        if hasattr(self, "_ai_status_frame"):
+            self._build_ai_config_rows()
+
+        self._check_schedule()
+        self._refresh_reports()
+
+    def _alert(self, parent, title, msg, color):
+        f = tk.Frame(parent, bg=color)
+        f.pack(fill="x", pady=(0, 6))
+        tk.Label(f, text=title, font=FONT_BOLD, fg="white", bg=color).pack(
+            anchor="w", padx=14, pady=(8, 2))
+        tk.Label(f, text=msg, font=FONT_SMALL, fg="white", bg=color).pack(
+            anchor="w", padx=14, pady=(0, 8))
+
+    def _check_schedule(self):
+        agents = Path.home() / "Library" / "LaunchAgents"
+        # Presença do arquivo plist é a fonte de verdade (deletamos ao desativar)
+        morning_on   = (agents / "com.aasp.monitor.morning.plist").exists()
+        afternoon_on = (agents / "com.aasp.monitor.afternoon.plist").exists()
+
+        if hasattr(self, "_var_morning"):
+            self._var_morning.set(morning_on)
+            self._var_afternoon.set(afternoon_on)
+
+        if morning_on and afternoon_on:
+            txt, color = "✅  Manhã e tarde ativos.", SUCCESS
+        elif morning_on:
+            txt, color = "✅  Apenas manhã (07:30) ativo.", SUCCESS
+        elif afternoon_on:
+            txt, color = "✅  Apenas tarde (16:00) ativa.", SUCCESS
+        else:
+            txt, color = "❌  Agendamento inativo.", DANGER
+
+        self._lbl_sched_status.config(text=txt, fg=color)
+
+    def _refresh_reports(self):
+        if not hasattr(self, "_reports_frame"):
+            return
+        for w in self._reports_frame.winfo_children():
+            w.destroy()
+
+        reports = sorted(OUTPUT_DIR.glob("AASP_*.docx"), reverse=True)[:5]
+        if not reports:
+            tk.Label(self._reports_frame, text="Nenhum relatório gerado ainda.",
+                     font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD).pack(anchor="w")
+            return
+
+        for r in reports:
+            f = tk.Frame(self._reports_frame, bg=CARD)
+            f.pack(fill="x", pady=2)
+            tk.Label(f, text=f"📄  {r.name}", font=FONT_SMALL,
+                     fg=TEXT, bg=CARD).pack(side="left")
+            self._make_btn(f, "Abrir",
+                           lambda p=r: subprocess.run(["open", str(p)]),
+                           BTN, BTN_HOVER).pack(side="right")
+
+    def _run(self, mode: str):
+        if self._running_proc:
+            messagebox.showwarning("Em execução", "O monitor já está rodando.")
+            return
+        if not is_installed():
+            messagebox.showerror("Não instalado", "Instale as dependências primeiro.")
+            return
+        if not is_configured():
+            messagebox.showerror("Não configurado", "Configure CPF e senha primeiro.")
+            return
+
+        service = self._ai_var.get()
+        if not session_exists(service):
+            # Tenta encontrar alguma IA configurada
+            fallback = next((k for k, _, _ in AI_SERVICES if session_exists(k)), None)
+            if not fallback:
+                messagebox.showerror(
+                    "IA não configurada",
+                    "Nenhuma IA está configurada.\n"
+                    "Vá em Configurações → Serviços de IA e configure ao menos uma."
+                )
+                return
+            service = fallback
+            self._ai_var.set(fallback)
+
+        ai_label = next((l for k, l, _ in AI_SERVICES if k == service), service)
+        label    = "Manhã" if mode == "morning" else "Tarde"
+        self._set_status(f"Rodando — {label} ({ai_label})...", WARNING, "●")
+        self._log(f"\n▶  Iniciando: {label} via {ai_label}\n{'─'*50}\n")
+
+        def worker():
+            try:
+                proc = subprocess.Popen(
+                    [str(VENV_PY), str(MAIN_SCRIPT), mode, "--ai", service],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8",
+                )
+                self._running_proc = proc
+                for line in proc.stdout:
+                    self._log(line)
+                proc.wait()
+                ok = proc.returncode == 0
+                self.after(0, lambda: self._run_done(ok))
+            except Exception as e:
+                self._log(f"\n❌ Erro: {e}\n")
+                self.after(0, lambda: self._run_done(False))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_done(self, ok: bool):
+        self._running_proc = None
+        if ok:
+            self._set_status("Concluído ✅", SUCCESS, "●")
+            self._log("\n✅  Execução concluída.\n")
+            subprocess.run(["osascript", "-e",
+                "'display notification \"Relatório gerado em ~/Downloads\" "
+                "with title \"AASP Monitor\" sound name \"default\"'"],
+                capture_output=True)
+        else:
+            self._set_status("Erro ❌", DANGER, "●")
+            self._log("\n❌  A execução terminou com erro. Verifique o log.\n")
+        self._refresh_reports()
+        self.after(4000, lambda: self._set_status("Pronto", SUCCESS, "●"))
+
+    def _set_status(self, text, color, dot):
+        self._status_lbl.config(text=text)
+        self._status_dot.config(fg=color)
+
+    def _log(self, text: str):
+        def _do():
+            self._log_text.config(state="normal")
+            self._log_text.insert("end", text)
+            self._log_text.see("end")
+            self._log_text.config(state="disabled")
+        self.after(0, _do)
+
+    def _clear_log(self):
+        self._log_text.config(state="normal")
+        self._log_text.delete("1.0", "end")
+        self._log_text.config(state="disabled")
+
+    def _toggle_senha(self):
+        self._ent_senha.config(show="" if self._var_show.get() else "●")
+
+    def _save_credentials(self):
+        cpf   = self._ent_cpf.get().strip()
+        senha = self._ent_senha.get()
+        if not cpf or not senha:
+            messagebox.showerror("Erro", "Preencha CPF e senha.")
+            return
+        save_config_fields(cpf=cpf, senha=senha)
+        messagebox.showinfo("Salvo", "Credenciais salvas com sucesso.")
+        self._refresh_status()
+
+    def _init_session(self, flag: str, label: str):
+        if not is_installed():
+            messagebox.showerror("Não instalado", "Instale as dependências primeiro.")
+            return
+        if flag != "--init-aasp" and not is_configured():
+            messagebox.showerror("Não configurado", "Salve as credenciais AASP primeiro.")
+            return
+        if not messagebox.askyesno("Configurar sessão",
+                f"Será aberto um browser para configurar a sessão do {label}.\n\n"
+                f"1. Faça o login completo (e-mail + senha) no browser.\n"
+                f"2. Aguarde carregar a tela principal do {label}.\n"
+                f"3. FECHE A JANELA DO BROWSER — a sessão será salva automaticamente.\n\n"
+                "Continuar?"):
+            return
+        self._log(f"\n▶  Configurando sessão: {label}\n")
+        threading.Thread(
+            target=lambda: self._run_cmd(
+                [str(VENV_PY), str(MAIN_SCRIPT), flag],
+                done_msg=f"Sessão {label} configurada."
+            ),
+            daemon=True
+        ).start()
+
+    def _run_install(self):
+        if not messagebox.askyesno("Instalar dependências",
+                "Isso instalará Python, Playwright e Chromium.\n"
+                "Pode levar alguns minutos. Continuar?"):
+            return
+        self._log("\n▶  Instalando dependências...\n")
+        self._set_status("Instalando...", WARNING, "●")
+        threading.Thread(
+            target=lambda: self._run_cmd(
+                ["bash", str(BASE_DIR / "install.sh")],
+                done_msg="Instalação concluída."
+            ),
+            daemon=True
+        ).start()
+
+    def _run_cmd(self, cmd, done_msg="Concluído."):
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8",
+            )
+            for line in proc.stdout:
+                self._log(line)
+            proc.wait()
+            self._log(f"\n✅  {done_msg}\n")
+        except Exception as e:
+            self._log(f"\n❌ Erro: {e}\n")
+        self.after(0, self._refresh_status)
+        self.after(0, lambda: self._set_status("Pronto", SUCCESS, "●"))
+
+    def _make_plist(self, label: str, hour: int, minute: int) -> str:
+        """Gera conteúdo do plist para o LaunchAgent."""
+        py  = str(VENV_PY)
+        scr = str(MAIN_SCRIPT)
+        return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>          <string>com.aasp.monitor.{label}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{py}</string>
+        <string>{scr}</string>
+        <string>{"morning" if label == "morning" else "afternoon"}</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>   <integer>{hour}</integer>
+        <key>Minute</key> <integer>{minute}</integer>
+    </dict>
+    <key>StandardOutPath</key>   <string>{BASE_DIR}/{label}.log</string>
+    <key>StandardErrorPath</key> <string>{BASE_DIR}/{label}_err.log</string>
+    <key>RunAtLoad</key> <false/>
+</dict>
+</plist>"""
+
+    def _make_catchup_plist(self) -> str:
+        """Gera plist de catch-up que roda ao fazer login no Mac."""
+        py  = str(VENV_PY)
+        scr = str(MAIN_SCRIPT)
+        return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>          <string>com.aasp.monitor.catchup</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{py}</string>
+        <string>{scr}</string>
+        <string>--catchup</string>
+    </array>
+    <key>RunAtLoad</key> <true/>
+    <key>StandardOutPath</key>   <string>{BASE_DIR}/catchup.log</string>
+    <key>StandardErrorPath</key> <string>{BASE_DIR}/catchup_err.log</string>
+</dict>
+</plist>"""
+
+    def _save_schedule(self):
+        agents = Path.home() / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True, exist_ok=True)
+        want_morning   = self._var_morning.get()
+        want_afternoon = self._var_afternoon.get()
+
+        def enable(label, hour, minute):
+            plist_path = agents / f"com.aasp.monitor.{label}.plist"
+            content = self._make_plist(label, hour, minute)
+            plist_path.write_text(content)
+            subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True)
+            subprocess.run(["launchctl", "load",   str(plist_path)], capture_output=True)
+
+        def disable(label):
+            plist_path = agents / f"com.aasp.monitor.{label}.plist"
+            if plist_path.exists():
+                subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True)
+                plist_path.unlink()
+
+        if want_morning:
+            enable("morning", 7, 30)
+        else:
+            disable("morning")
+
+        if want_afternoon:
+            enable("afternoon", 16, 0)
+        else:
+            disable("afternoon")
+
+        # Catch-up: ativo se qualquer agendamento estiver ligado
+        catchup_path = agents / "com.aasp.monitor.catchup.plist"
+        if want_morning or want_afternoon:
+            catchup_path.write_text(self._make_catchup_plist())
+            subprocess.run(["launchctl", "unload", str(catchup_path)], capture_output=True)
+            subprocess.run(["launchctl", "load",   str(catchup_path)], capture_output=True)
+        else:
+            if catchup_path.exists():
+                subprocess.run(["launchctl", "unload", str(catchup_path)], capture_output=True)
+                catchup_path.unlink()
+
+        self._check_schedule()
+
+        if want_morning and want_afternoon:
+            msg = "Manhã (07:30) e tarde (16:00) ativados.\n✅ Catch-up ativado: se o Mac estiver desligado no horário, a análise rodará ao ligar."
+        elif want_morning:
+            msg = "Apenas manhã (07:30) ativada.\n✅ Catch-up ativado: a análise rodará ao ligar o Mac, se necessário."
+        elif want_afternoon:
+            msg = "Apenas tarde (16:00) ativada.\n✅ Catch-up ativado: a análise rodará ao ligar o Mac, se necessário."
+        else:
+            msg = "Agendamento automático desativado."
+        messagebox.showinfo("Agendamento salvo", msg)
+
+
+if __name__ == "__main__":
+    app = AASPApp()
+    app.mainloop()

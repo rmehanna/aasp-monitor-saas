@@ -1,0 +1,15 @@
+# Sessões do browser (contêm cookies/login — nunca subir)
+sessions/
+
+# Ambiente virtual Python
+venv/
+
+# Arquivos gerados
+*.log
+publicacoes_*.txt
+ran_*
+
+# macOS
+.DS_Store
+__pycache__/
+*.pyc

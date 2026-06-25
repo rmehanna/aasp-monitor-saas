@@ -459,8 +459,17 @@ _PROMPT_TEXT = (
     "Sua resposta será convertida automaticamente em documento Word pelo sistema."
 )
 
-def get_prompt(service: str) -> str:
-    return _PROMPT_CLAUDE if service == "claude" else _PROMPT_TEXT
+def get_prompt(service: str, txt_path: Optional[Path] = None) -> str:
+    """Para Claude: retorna o prompt de artefato (arquivo será anexado separadamente).
+    Para demais serviços: embute o conteúdo do .txt diretamente no prompt,
+    evitando upload de arquivo (que pode falhar por limite de plano)."""
+    if service == "claude":
+        return _PROMPT_CLAUDE
+    base = _PROMPT_TEXT
+    if txt_path and txt_path.exists():
+        content = txt_path.read_text(encoding="utf-8")
+        return base + f"\n\nSEGUE O CONTEÚDO DAS PUBLICAÇÕES:\n\n{content}"
+    return base
 
 def save_pubs_txt(pubs: List[Dict], avail: date, pub: date) -> Path:
     lines = [
@@ -1565,9 +1574,18 @@ async def run(run_type: str, service: str = "claude") -> None:
 
     # ── 3. Enviar para IA ─────────────────────────────────────────────────────
     txt_path = save_pubs_txt(pubs, avail_date, pub_date)
-    prompt   = get_prompt(service)
     log.info(f"Publicações salvas em: {txt_path}")
-    log.info(f"Modo: {'artefato (Claude)' if service == 'claude' else 'texto estruturado'}")
+
+    # Claude: envia arquivo como anexo → gera artefato .docx
+    # Demais serviços: embute o texto no próprio prompt (evita restrições de upload)
+    if service == "claude":
+        prompt = get_prompt(service)
+        attach_file_arg: Optional[Path] = txt_path
+        log.info("Modo: artefato (Claude) — arquivo será anexado")
+    else:
+        prompt = get_prompt(service, txt_path)
+        attach_file_arg = None
+        log.info("Modo: texto embutido no prompt (sem anexo de arquivo)")
 
     async with async_playwright() as pw:
         ctx = await ai_ctx(pw, service)
@@ -1580,7 +1598,7 @@ async def run(run_type: str, service: str = "claude") -> None:
                 sys.exit(f"❌ Sessão {ai_label} expirada.")
 
             await ai_new_conversation(page, service)
-            response = await ai_send_and_receive(page, service, prompt, attach_file=txt_path)
+            response = await ai_send_and_receive(page, service, prompt, attach_file=attach_file_arg)
 
             # Claude: tenta baixar o artefato .docx gerado
             downloaded = None

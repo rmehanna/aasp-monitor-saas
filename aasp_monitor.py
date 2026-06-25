@@ -856,8 +856,8 @@ async def _wait_response(page: Page, service: str, prompt_text: str = "", timeou
 
 # ─── Download do artefato gerado pela IA ─────────────────────────────────────
 async def try_download_artifact(page: Page, service: str, save_dir: Path) -> Optional[Path]:
-    """Clica no botão de download do artefato gerado pela IA.
-    Retorna o caminho do arquivo salvo, ou None se não houver artefato."""
+    """Aguarda e baixa o artefato .docx gerado pela IA.
+    Espera até 5 minutos pelo botão de download antes de desistir."""
     download_sels = {
         "claude": [
             'button[aria-label="Download"]',
@@ -893,24 +893,45 @@ async def try_download_artifact(page: Page, service: str, save_dir: Path) -> Opt
 
     sels = download_sels.get(service, [])
 
-    # Tenta cada seletor configurado
-    for sel in sels:
+    # Aguarda o botão de download aparecer (o Claude pode demorar para gerar o arquivo)
+    log.info(f"[{service}] Aguardando botão de download do artefato (máx. 5 min)...")
+    wait_start = datetime.now()
+    found_sel = None
+    while (datetime.now() - wait_start).total_seconds() < 300:
+        for sel in sels:
+            try:
+                btn = page.locator(sel).last
+                if await btn.count() and await btn.is_visible():
+                    found_sel = sel
+                    break
+            except Exception:
+                pass
+        if found_sel:
+            break
+        # Fecha overlays que possam ter aparecido
+        await _dismiss_overlays(page, service)
+        elapsed = int((datetime.now() - wait_start).total_seconds())
+        if elapsed % 30 == 0:
+            log.info(f"[{service}] Aguardando artefato... ({elapsed}s)")
+        await asyncio.sleep(5)
+
+    if not found_sel:
+        log.warning(f"[{service}] Botão de download não apareceu após 5 min.")
+    else:
+        # Clica e baixa
         try:
-            btn = page.locator(sel).last
-            if not (await btn.count() and await btn.is_visible()):
-                continue
-            log.info(f"Artefato encontrado via '{sel}' — baixando...")
-            async with page.expect_download(timeout=30_000) as dl_info:
+            btn = page.locator(found_sel).last
+            log.info(f"[{service}] Artefato encontrado via '{found_sel}' — baixando...")
+            async with page.expect_download(timeout=60_000) as dl_info:
                 await btn.click()
             dl = await dl_info.value
             suggested = dl.suggested_filename or f"AASP_analise_{service}.docx"
             dest = save_dir / suggested
             await dl.save_as(str(dest))
-            log.info(f"Artefato salvo: {dest}")
+            log.info(f"[{service}] Artefato salvo: {dest}")
             return dest
         except Exception as e:
-            log.debug(f"Download via '{sel}' falhou: {e}")
-            continue
+            log.warning(f"[{service}] Download falhou: {e}")
 
     # Fallback: busca via JS qualquer link/botão que aponte para arquivo .docx/.doc
     log.info("Tentando localizar link de download via JavaScript...")

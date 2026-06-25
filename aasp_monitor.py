@@ -129,7 +129,7 @@ AI_SERVICES = {
             'button[aria-label*="stop"]',
             'button[data-testid*="stop"]',
         ],
-        "login_url_bad": ["/login", "sign-in"],
+        "login_url_bad": ["/login", "sign-in", "?incognito="],
         "file_input": ['input[type="file"]', 'input[accept*="text"]', 'input[accept]'],
         "file_btn":   ['button[aria-label*="ttach"]', 'button[aria-label*="ile"]',
                        'label[for*="file"]', '[data-testid*="attach"]'],
@@ -417,7 +417,20 @@ ANDRÉ NOGUEIRA GOMES; RICARDO MEHANNA KHAMIS. \
 Busque identificar o cliente representado por Rogério quando possível; se não conseguir, não invente.\
 """
 
-# Todos os serviços usam texto estruturado — o app gera o .docx localmente
+# Claude: pede artefato .docx (gera arquivo baixável)
+_PROMPT_CLAUDE = (
+    "Estou anexando um arquivo .txt com as publicações expedidas em nome de Rogério, "
+    "obtidas no site da AASP. Monte um arquivo em word (arquivo .docx) no qual constem "
+    "todas as publicações. Não gere documentos em outros formatos (.html, .txt etc.). "
+    "O arquivo gerado deve estar esteticamente limpo e bem organizado visualmente. "
+    "Utilize fonte Tahoma, tamanho 11 e espaçamento 1,5 entre linhas. "
+    "Para cada publicação, use EXATAMENTE estes cabeçalhos de seção: "
+    "PUBLICAÇÃO N / Dados do Processo / Resumo da Decisão / Cliente de Rogério / Providências e Prazos. "
+    "NÃO use destaque em amarelo em nenhum trecho. "
+    + _PROMPT_CORE
+)
+
+# ChatGPT / Gemini / DeepSeek: texto estruturado — o app gera o .docx localmente
 _PROMPT_TEXT = (
     _PROMPT_CORE
     + "\n\nIMPORTANTE: Responda APENAS com o texto da análise, usando EXATAMENTE a "
@@ -437,7 +450,7 @@ _PROMPT_TEXT = (
 )
 
 def get_prompt(service: str) -> str:
-    return _PROMPT_TEXT
+    return _PROMPT_CLAUDE if service == "claude" else _PROMPT_TEXT
 
 def save_pubs_txt(pubs: List[Dict], avail: date, pub: date) -> Path:
     lines = [
@@ -660,86 +673,38 @@ async def ai_send_and_receive(
         log.info(f"[{label}] Anexando arquivo: {attach_file.name}")
         attached = False
 
-        # Tentativa 1: input[type=file] oculto direto (funciona mesmo sem visibilidade)
-        for inp_sel in svc["file_input"]:
+        # Tentativa 1: input[type=file] direto (funciona mesmo oculto no Playwright)
+        for sel in svc["file_input"]:
             try:
-                inputs = page.locator(inp_sel)
-                count = await inputs.count()
-                for idx in range(count):
-                    try:
-                        fi = inputs.nth(idx)
-                        await fi.set_input_files(str(attach_file))
-                        log.info(f"[{label}] Arquivo anexado via {inp_sel}[{idx}].")
-                        await asyncio.sleep(3)
-                        attached = True
-                        break
-                    except Exception:
-                        continue
-                if attached:
+                file_input = page.locator(sel).first
+                if await file_input.count():
+                    await file_input.set_input_files(str(attach_file))
+                    log.info(f"[{label}] Arquivo anexado via {sel}.")
+                    await asyncio.sleep(2)
+                    attached = True
                     break
             except Exception as e:
-                log.debug(f"[{label}] input direto falhou ({inp_sel}): {e}")
+                log.debug(f"[{label}] input direto falhou ({sel}): {e}")
 
-        # Tentativa 2: clicar no botão de anexo → file chooser nativo
+        # Tentativa 2: clicar no botão de anexo → file chooser nativo do OS
         if not attached:
             for btn_sel in svc["file_btn"]:
                 try:
                     btn = page.locator(btn_sel).first
-                    if not await btn.count():
-                        continue
-                    async with page.expect_file_chooser(timeout=6000) as fc_info:
-                        await btn.click(timeout=4000)
-                    fc = await fc_info.value
-                    await fc.set_files(str(attach_file))
-                    log.info(f"[{label}] Arquivo anexado via file chooser ({btn_sel}).")
-                    await asyncio.sleep(3)
-                    attached = True
-                    break
+                    if await btn.count() and await btn.is_visible():
+                        async with page.expect_file_chooser() as fc_info:
+                            await btn.click()
+                        fc = await fc_info.value
+                        await fc.set_files(str(attach_file))
+                        log.info(f"[{label}] Arquivo anexado via file chooser ({btn_sel}).")
+                        await asyncio.sleep(2)
+                        attached = True
+                        break
                 except Exception as e:
                     log.debug(f"[{label}] file chooser falhou ({btn_sel}): {e}")
 
-        # Tentativa 3: screenshot + JS para encontrar qualquer input[type=file] na página
         if not attached:
-            await page.screenshot(path=str(BASE_DIR / f"debug_{service}_attach.png"), full_page=True)
-            log.warning(f"[{label}] Screenshot salvo para debug: debug_{service}_attach.png")
-            try:
-                # JS expõe todos os inputs de arquivo na página
-                result = await page.evaluate("""() => {
-                    const inputs = document.querySelectorAll('input[type="file"]');
-                    return Array.from(inputs).map((el, i) => ({
-                        i, id: el.id, name: el.name, accept: el.accept,
-                        visible: el.offsetParent !== null
-                    }));
-                }""")
-                log.info(f"[{label}] Inputs de arquivo encontrados: {result}")
-                if result:
-                    # Torna o primeiro visível e usa set_input_files
-                    await page.evaluate("""() => {
-                        const inp = document.querySelector('input[type="file"]');
-                        if (inp) {
-                            Object.assign(inp.style, {display:'block',visibility:'visible',opacity:'1',position:'fixed',top:'0',left:'0',zIndex:'9999'});
-                        }
-                    }""")
-                    await asyncio.sleep(0.5)
-                    fi = page.locator('input[type="file"]').first
-                    await fi.set_input_files(str(attach_file))
-                    log.info(f"[{label}] Arquivo anexado via input forçado visível.")
-                    await asyncio.sleep(3)
-                    attached = True
-            except Exception as e:
-                log.debug(f"[{label}] tentativa JS falhou: {e}")
-
-        # Fallback final: envia o conteúdo do .txt como primeira mensagem separada
-        if not attached:
-            log.warning(f"[{label}] Todas as tentativas de anexo falharam. Enviando conteúdo como mensagem.")
-            try:
-                txt_content = attach_file.read_text(encoding="utf-8")
-                # Envia o conteúdo do arquivo em uma mensagem antes do prompt
-                await _send_text_message(page, service, input_el, txt_content)
-                log.info(f"[{label}] Conteúdo do .txt enviado como mensagem ({len(txt_content)} chars).")
-                await asyncio.sleep(8)  # aguarda IA processar/confirmar recebimento
-            except Exception as e:
-                log.error(f"[{label}] Falha no fallback de mensagem: {e}")
+            log.warning(f"[{label}] Não foi possível anexar o arquivo.")
 
     # Cola o prompt
     log.info(f"[{label}] Colando prompt ({len(prompt_text)} chars)...")
@@ -829,6 +794,7 @@ async def _wait_response(page: Page, service: str, prompt_text: str = "", timeou
     prev = ""
     stable = 0
     last_progress_log = 0.0
+    last_overlay_check = 0.0
     js = _resp_js_for(service, prompt_text)
 
     await asyncio.sleep(6)
@@ -839,6 +805,12 @@ async def _wait_response(page: Page, service: str, prompt_text: str = "", timeou
             break
 
         await asyncio.sleep(4)
+
+        # Fecha overlays/propagandas periodicamente (a cada 60s)
+        if elapsed - last_overlay_check >= 60:
+            await _dismiss_overlays(page, service)
+            await _close_extra_pages(page.context, page, service)
+            last_overlay_check = elapsed
 
         try:
             current = await page.evaluate(js)
@@ -1342,7 +1314,7 @@ async def run(run_type: str, service: str = "claude") -> None:
     txt_path = save_pubs_txt(pubs, avail_date, pub_date)
     prompt   = get_prompt(service)
     log.info(f"Publicações salvas em: {txt_path}")
-    log.info(f"Modo: texto estruturado → docx local (todos os serviços)")
+    log.info(f"Modo: {'artefato (Claude)' if service == 'claude' else 'texto estruturado'}")
 
     async with async_playwright() as pw:
         ctx = await ai_ctx(pw, service)
@@ -1351,17 +1323,32 @@ async def run(run_type: str, service: str = "claude") -> None:
             logged_in = await ai_is_logged_in(page, service)
             if not logged_in:
                 log.error(f"Sessão {ai_label} expirada. Configure em Configurações → Serviços de IA.")
-                notify("AASP Monitor ❌", f"Sessão {ai_label} expirada. Configure em Configurações.")
+                notify("AASP Monitor ❌", f"Sessão {ai_label} expirada. Reconfigure em Configurações.")
                 sys.exit(f"❌ Sessão {ai_label} expirada.")
 
             await ai_new_conversation(page, service)
             response = await ai_send_and_receive(page, service, prompt, attach_file=txt_path)
+
+            # Claude: tenta baixar o artefato .docx gerado
+            downloaded = None
+            if service == "claude":
+                downloaded = await try_download_artifact(page, service, OUTPUT_DIR)
         finally:
             await ctx.close()
 
-    # ── 4. Gerar DOCX localmente a partir do texto capturado ─────────────────
-    log.info("Gerando DOCX localmente a partir do texto capturado...")
-    path = generate_docx(pubs, response, run_type, today, service)
+    # ── 4. Usar artefato (Claude) ou gerar DOCX localmente ───────────────────
+    ts     = datetime.now().strftime("%Y-%m-%d_%H-%M")
+    suffix = "manha" if run_type == "morning" else "tarde"
+    final_path = OUTPUT_DIR / f"AASP_{ts}_{suffix}.docx"
+
+    if service == "claude" and downloaded and downloaded.exists():
+        downloaded.rename(final_path)
+        path = final_path
+        log.info(f"Relatório final (artefato Claude): {path}")
+    else:
+        if service == "claude":
+            log.info("Artefato não encontrado — gerando DOCX a partir do texto capturado...")
+        path = generate_docx(pubs, response, run_type, today, service)
 
     # ── 5. Atualizar estado ────────────────────────────────────────────────────
     processed.update(p["id"] for p in pubs)

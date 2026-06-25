@@ -87,6 +87,18 @@ def load_processed(d: date) -> Set[str]:
 def save_processed(d: date, ids: Set[str]) -> None:
     _pfile(d).write_text(json.dumps(sorted(ids)))
 
+def _morning_file(d: date) -> Path:
+    return PROCESSED_DIR / f"morning_{d.isoformat()}.json"
+
+def save_morning_ids(d: date, ids: Set[str]) -> None:
+    """Salva os IDs coletados na execução da manhã (referência para filtragem da tarde)."""
+    _morning_file(d).write_text(json.dumps(sorted(ids)))
+
+def load_morning_ids(d: date) -> Set[str]:
+    """Carrega os IDs da manhã. Retorna set vazio se a manhã não rodou ainda."""
+    f = _morning_file(d)
+    return set(json.loads(f.read_text())) if f.exists() else set()
+
 def pub_id(text: str) -> str:
     return hashlib.sha256(re.sub(r"\s+", " ", text[:600]).strip().encode()).hexdigest()[:20]
 
@@ -1542,7 +1554,6 @@ async def run(run_type: str, service: str = "claude") -> None:
 
     log.info(f"=== AASP Monitor [{run_type.upper()}] {today.isoformat()} — IA: {ai_label} ===")
     cfg = load_config()
-    processed = load_processed(today)
 
     # ── 1. Coletar publicações ─────────────────────────────────────────────────
     async with async_playwright() as pw:
@@ -1560,9 +1571,16 @@ async def run(run_type: str, service: str = "claude") -> None:
             await ctx.close()
 
     # ── 2. Filtrar publicações novas (tarde) ──────────────────────────────────
+    # A tarde compara contra os IDs salvos EXCLUSIVAMENTE pela execução da manhã
+    # (não contra IDs acumulados por execuções de teste), evitando falsos negativos.
     if run_type == "afternoon":
-        pubs = [p for p in all_pubs if p["id"] not in processed]
-        log.info(f"Publicações novas: {len(pubs)}")
+        morning_ids = load_morning_ids(today)
+        if morning_ids:
+            log.info(f"IDs da manhã carregados: {len(morning_ids)} publicação(ões).")
+        else:
+            log.info("Nenhum registro da manhã encontrado — todas as publicações serão analisadas.")
+        pubs = [p for p in all_pubs if p["id"] not in morning_ids]
+        log.info(f"Publicações novas (em relação à manhã): {len(pubs)}")
     else:
         pubs = all_pubs
 
@@ -1628,8 +1646,10 @@ async def run(run_type: str, service: str = "claude") -> None:
         path = generate_docx(pubs, response, run_type, today, service)
 
     # ── 5. Atualizar estado ────────────────────────────────────────────────────
-    processed.update(p["id"] for p in pubs)
-    save_processed(today, processed)
+    # Manhã: salva IDs num arquivo exclusivo para a tarde comparar
+    if run_type == "morning":
+        save_morning_ids(today, {p["id"] for p in pubs})
+        log.info(f"IDs da manhã salvos ({len(pubs)} publicação(ões)) para referência da tarde.")
 
     # Marca que esta análise foi executada hoje (usado pelo catch-up)
     (BASE_DIR / f"ran_{today}_{run_type}").touch()

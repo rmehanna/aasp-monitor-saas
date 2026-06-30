@@ -1632,16 +1632,10 @@ async def run(run_type: str, service: str = "claude") -> None:
         finally:
             await ctx.close()
 
-    # ── 2. Filtrar publicações novas (tarde) ──────────────────────────────────
-    # Compara o texto de cada publicação contra o .txt salvo pela manhã.
-    # Esta abordagem é robusta a variações de DOM, IDs ou hashes entre sessões.
-    if run_type == "afternoon":
-        mtxt = morning_txt_path(today)
-        log.info(f"Comparando publicações com o relatório da manhã: {mtxt.name}")
-        pubs = filter_new_pubs(all_pubs, mtxt)
-        log.info(f"Publicações novas (não presentes na manhã): {len(pubs)}")
-    else:
-        pubs = all_pubs
+    # ── 2. Publicações a analisar ─────────────────────────────────────────────
+    # Manhã e tarde processam todas as publicações do dia.
+    # O relatório da tarde é consolidado (inclui manhã + novas do dia).
+    pubs = all_pubs
 
     if not pubs:
         log.info("Nenhuma publicação nova.")

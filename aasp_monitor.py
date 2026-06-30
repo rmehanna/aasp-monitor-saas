@@ -347,10 +347,10 @@ async def aasp_login(page: Page, cpf: str, senha: str) -> None:
 # ─── AASP: Coleta de publicações ─────────────────────────────────────────────
 async def scrape(page: Page, today: date) -> List[Dict]:
     log.info("Acessando página de intimações...")
-    await page.goto(f"{AASP}/intimacoes", wait_until="load", timeout=30_000)
+    await page.goto(f"{AASP}/intimacoes", wait_until="domcontentloaded", timeout=60_000)
     # Aguarda Angular renderizar os componentes dinâmicos
     try:
-        await page.wait_for_load_state("networkidle", timeout=15_000)
+        await page.wait_for_load_state("networkidle", timeout=20_000)
     except Exception:
         pass
     await asyncio.sleep(6)

@@ -348,37 +348,81 @@ async def aasp_login(page: Page, cpf: str, senha: str) -> None:
 async def scrape(page: Page, today: date) -> List[Dict]:
     log.info("Acessando página de intimações...")
     await page.goto(f"{AASP}/intimacoes", wait_until="load", timeout=30_000)
-    await asyncio.sleep(5)
+    # Aguarda Angular renderizar os componentes dinâmicos
+    try:
+        await page.wait_for_load_state("networkidle", timeout=15_000)
+    except Exception:
+        pass
+    await asyncio.sleep(6)
     await page.screenshot(path=str(BASE_DIR / "debug_intimacoes.png"), full_page=True)
 
     items = await page.evaluate("""() => {
         const result = [];
+
+        // ── 1. Seletores Angular Material e genéricos ──────────────────────────
         const selectors = [
-            '.intimacao', '.publicacao', '[class*="intimac"]', '[class*="publicac"]',
-            'tbody tr', '.card', '.list-item', '[role="listitem"]',
-            '.item', '[class*="item"]'
+            // Angular Material (portal AASP usa Angular)
+            'mat-expansion-panel', '.mat-expansion-panel',
+            'mat-list-item',       '.mat-list-item',
+            'mat-card',            '.mat-card',
+            'cdk-accordion-item',
+            // Classes específicas AASP
+            '.intimacao', '.publicacao',
+            '[class*="intimac"]', '[class*="publicac"]',
+            '[class*="publication"]', '[class*="intimation"]',
+            // Containers genéricos com conteúdo substancial
+            'tbody tr', '[role="listitem"]', '[role="row"]',
+            '[class*="panel"]', '[class*="card"]', '[class*="accordion"]',
+            '[class*="item-"]', '[class*="-item"]',
         ];
         for (const sel of selectors) {
             const els = document.querySelectorAll(sel);
-            if (els.length > 0) {
-                els.forEach((el, i) => {
-                    const text = (el.innerText || '').trim();
-                    if (text.length > 30) {
-                        result.push({
-                            idx: i, text: text,
-                            dataId: el.getAttribute('data-id') ||
-                                    el.getAttribute('data-key') ||
-                                    el.getAttribute('id') || ''
-                        });
-                    }
-                });
-                if (result.length > 0) break;
+            if (els.length === 0) continue;
+            const candidates = [];
+            els.forEach((el, i) => {
+                const text = (el.innerText || '').trim();
+                // Exige texto substancial e que não seja apenas UI chrome
+                if (text.length > 80) {
+                    candidates.push({
+                        idx: i, text: text,
+                        dataId: el.getAttribute('data-id') ||
+                                el.getAttribute('data-key') ||
+                                el.getAttribute('id') || null
+                    });
+                }
+            });
+            // Evita selectors que peguem o container inteiro da página (apenas 1 item gigante)
+            if (candidates.length > 0 && !(candidates.length === 1 && candidates[0].text.length > 5000)) {
+                result.push(...candidates);
+                break;
             }
         }
-        if (result.length === 0) {
-            const body = (document.body.innerText || '').trim();
-            // Sem dataId fixo — o ID será calculado pelo hash do conteúdo real em Python
-            if (body) result.push({ idx: 0, text: body, dataId: null });
+        if (result.length > 0) return result;
+
+        // ── 2. Fallback: dividir o corpo por padrão de cabeçalho de publicação ─
+        // O portal AASP exibe publicações do DJE com padrões de texto reconhecíveis.
+        const body = (document.body.innerText || '').trim();
+        if (!body) return result;
+
+        // Divide por linhas que parecem início de uma publicação (SECRETARIA, TRIBUNAL, etc.)
+        const splitPatterns = [
+            /\n(?=SECRETARIA )/gi,
+            /\n(?=TRIBUNAL )/gi,
+            /\n(?=VARA )/gi,
+            /\n(?=COMARCA )/gi,
+            /\n(?=[0-9]{7}-[0-9]{2}[.][0-9]{4}[.][0-9][.][0-9]{2}[.][0-9]{4})/g
+        ];
+        let parts = null;
+        for (const pat of splitPatterns) {
+            const split = body.split(pat).map(s => s.trim()).filter(s => s.length > 100);
+            if (split.length > 1) { parts = split; break; }
+        }
+
+        if (parts && parts.length > 1) {
+            parts.forEach((p, i) => result.push({ idx: i, text: p, dataId: null }));
+        } else {
+            // Último recurso: corpo inteiro como um item
+            result.push({ idx: 0, text: body, dataId: null });
         }
         return result;
     }""")

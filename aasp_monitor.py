@@ -90,12 +90,13 @@ def save_processed(d: date, ids: Set[str]) -> None:
 def _morning_file(d: date) -> Path:
     return PROCESSED_DIR / f"morning_{d.isoformat()}.json"
 
-def save_morning_ids(d: date, ids: Set[str]) -> None:
-    """Salva os IDs coletados na execução da manhã (referência para filtragem da tarde)."""
-    _morning_file(d).write_text(json.dumps(sorted(ids)))
+def save_morning_hashes(d: date, pubs: list) -> None:
+    """Salva hashes do TEXTO de cada publicação da manhã — independe de atributos do DOM."""
+    hashes = sorted({pub_id(p["text"]) for p in pubs})
+    _morning_file(d).write_text(json.dumps(hashes))
 
-def load_morning_ids(d: date) -> Set[str]:
-    """Carrega os IDs da manhã. Retorna set vazio se a manhã não rodou ainda."""
+def load_morning_hashes(d: date) -> Set[str]:
+    """Carrega hashes de texto da manhã. Retorna set vazio se a manhã não rodou."""
     f = _morning_file(d)
     return set(json.loads(f.read_text())) if f.exists() else set()
 
@@ -1582,15 +1583,14 @@ async def run(run_type: str, service: str = "claude") -> None:
             await ctx.close()
 
     # ── 2. Filtrar publicações novas (tarde) ──────────────────────────────────
-    # A tarde compara contra os IDs salvos EXCLUSIVAMENTE pela execução da manhã
-    # (não contra IDs acumulados por execuções de teste), evitando falsos negativos.
+    # Compara por hash do TEXTO (não por atributo do DOM, que é instável entre sessões).
     if run_type == "afternoon":
-        morning_ids = load_morning_ids(today)
-        if morning_ids:
-            log.info(f"IDs da manhã carregados: {len(morning_ids)} publicação(ões).")
+        morning_hashes = load_morning_hashes(today)
+        if morning_hashes:
+            log.info(f"Hashes da manhã carregados: {len(morning_hashes)} publicação(ões).")
         else:
             log.info("Nenhum registro da manhã encontrado — todas as publicações serão analisadas.")
-        pubs = [p for p in all_pubs if p["id"] not in morning_ids]
+        pubs = [p for p in all_pubs if pub_id(p["text"]) not in morning_hashes]
         log.info(f"Publicações novas (em relação à manhã): {len(pubs)}")
     else:
         pubs = all_pubs
@@ -1657,10 +1657,10 @@ async def run(run_type: str, service: str = "claude") -> None:
         path = generate_docx(pubs, response, run_type, today, service)
 
     # ── 5. Atualizar estado ────────────────────────────────────────────────────
-    # Manhã: salva IDs num arquivo exclusivo para a tarde comparar
+    # Manhã: salva hashes do texto de cada publicação (referência estável para a tarde)
     if run_type == "morning":
-        save_morning_ids(today, {p["id"] for p in pubs})
-        log.info(f"IDs da manhã salvos ({len(pubs)} publicação(ões)) para referência da tarde.")
+        save_morning_hashes(today, pubs)
+        log.info(f"Hashes da manhã salvos ({len(pubs)} publicação(ões)) para referência da tarde.")
 
     # Marca que esta análise foi executada hoje (usado pelo catch-up)
     (BASE_DIR / f"ran_{today}_{run_type}").touch()

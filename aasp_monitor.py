@@ -376,10 +376,20 @@ async def scrape(page: Page, today: date) -> List[Dict]:
         }
         if (result.length === 0) {
             const body = (document.body.innerText || '').trim();
-            if (body) result.push({ idx: 0, text: body, dataId: 'full_body' });
+            // Sem dataId fixo — o ID será calculado pelo hash do conteúdo real em Python
+            if (body) result.push({ idx: 0, text: body, dataId: null });
         }
         return result;
     }""")
+
+    # Screenshot de diagnóstico sempre que o scraper cair no fallback de corpo completo
+    if len(items) == 1 and items[0].get("dataId") is None and items[0].get("idx") == 0:
+        scr = BASE_DIR / f"debug_scrape_{today.isoformat()}.png"
+        try:
+            await page.screenshot(path=str(scr), full_page=True)
+            log.warning(f"Scraper usou fallback (corpo completo). Screenshot salvo: {scr.name}")
+        except Exception:
+            pass
 
     today_str = today.strftime("%d/%m/%Y")
     pubs = []
@@ -389,6 +399,7 @@ async def scrape(page: Page, today: date) -> List[Dict]:
         if not text:
             continue
         if today_str in text or len(items) <= 3:
+            # pub_id() gera hash do texto — IDs únicos por conteúdo real, nunca estáticos
             pid = item.get("dataId") or pub_id(text)
             pubs.append({"id": pid, "text": text})
 

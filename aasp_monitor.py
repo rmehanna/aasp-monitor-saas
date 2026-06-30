@@ -87,18 +87,27 @@ def load_processed(d: date) -> Set[str]:
 def save_processed(d: date, ids: Set[str]) -> None:
     _pfile(d).write_text(json.dumps(sorted(ids)))
 
-def _morning_file(d: date) -> Path:
-    return PROCESSED_DIR / f"morning_{d.isoformat()}.json"
+def morning_txt_path(d: date) -> Path:
+    """Caminho do .txt salvo pela execução da manhã (usado pela tarde para comparação)."""
+    return BASE_DIR / f"publicacoes_{d.isoformat()}.txt"
 
-def save_morning_hashes(d: date, pubs: list) -> None:
-    """Salva hashes do TEXTO de cada publicação da manhã — independe de atributos do DOM."""
-    hashes = sorted({pub_id(p["text"]) for p in pubs})
-    _morning_file(d).write_text(json.dumps(hashes))
+def filter_new_pubs(all_pubs: List[Dict], morning_txt: Path) -> List[Dict]:
+    """Retorna apenas publicações cujo texto NÃO está no .txt da manhã.
+    Usa os primeiros 200 caracteres normalizados como fingerprint, robusto a
+    diferenças de espaçamento ou quebras de linha entre as capturas."""
+    if not morning_txt.exists():
+        log.info("Arquivo .txt da manhã não encontrado — todas as publicações serão analisadas.")
+        return all_pubs
 
-def load_morning_hashes(d: date) -> Set[str]:
-    """Carrega hashes de texto da manhã. Retorna set vazio se a manhã não rodou."""
-    f = _morning_file(d)
-    return set(json.loads(f.read_text())) if f.exists() else set()
+    morning_content = re.sub(r"\s+", " ", morning_txt.read_text(encoding="utf-8"))
+    new_pubs = []
+    for pub in all_pubs:
+        fingerprint = re.sub(r"\s+", " ", pub["text"][:200]).strip()
+        if fingerprint and fingerprint not in morning_content:
+            new_pubs.append(pub)
+        else:
+            log.info(f"Publicação já presente no relatório da manhã — ignorada.")
+    return new_pubs
 
 def pub_id(text: str) -> str:
     return hashlib.sha256(re.sub(r"\s+", " ", text[:600]).strip().encode()).hexdigest()[:20]
@@ -1621,15 +1630,13 @@ async def run(run_type: str, service: str = "claude") -> None:
             await ctx.close()
 
     # ── 2. Filtrar publicações novas (tarde) ──────────────────────────────────
-    # Compara por hash do TEXTO (não por atributo do DOM, que é instável entre sessões).
+    # Compara o texto de cada publicação contra o .txt salvo pela manhã.
+    # Esta abordagem é robusta a variações de DOM, IDs ou hashes entre sessões.
     if run_type == "afternoon":
-        morning_hashes = load_morning_hashes(today)
-        if morning_hashes:
-            log.info(f"Hashes da manhã carregados: {len(morning_hashes)} publicação(ões).")
-        else:
-            log.info("Nenhum registro da manhã encontrado — todas as publicações serão analisadas.")
-        pubs = [p for p in all_pubs if pub_id(p["text"]) not in morning_hashes]
-        log.info(f"Publicações novas (em relação à manhã): {len(pubs)}")
+        mtxt = morning_txt_path(today)
+        log.info(f"Comparando publicações com o relatório da manhã: {mtxt.name}")
+        pubs = filter_new_pubs(all_pubs, mtxt)
+        log.info(f"Publicações novas (não presentes na manhã): {len(pubs)}")
     else:
         pubs = all_pubs
 
@@ -1695,10 +1702,8 @@ async def run(run_type: str, service: str = "claude") -> None:
         path = generate_docx(pubs, response, run_type, today, service)
 
     # ── 5. Atualizar estado ────────────────────────────────────────────────────
-    # Manhã: salva hashes do texto de cada publicação (referência estável para a tarde)
-    if run_type == "morning":
-        save_morning_hashes(today, pubs)
-        log.info(f"Hashes da manhã salvos ({len(pubs)} publicação(ões)) para referência da tarde.")
+    # O .txt gerado pela manhã (publicacoes_YYYY-MM-DD.txt) serve como referência
+    # para a tarde — nenhum arquivo adicional precisa ser salvo.
 
     # Marca que esta análise foi executada hoje (usado pelo catch-up)
     (BASE_DIR / f"ran_{today}_{run_type}").touch()

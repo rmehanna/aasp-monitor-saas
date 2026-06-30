@@ -542,7 +542,7 @@ def get_prompt(service: str, txt_path: Optional[Path] = None) -> str:
         return base + f"\n\nSEGUE O CONTEÚDO DAS PUBLICAÇÕES:\n\n{content}"
     return base
 
-def save_pubs_txt(pubs: List[Dict], avail: date, pub: date) -> Path:
+def save_pubs_txt(pubs: List[Dict], avail: date, pub: date, run_type: str = "morning") -> Path:
     lines = [
         f"PUBLICAÇÕES AASP — {fmt(avail)}",
         f"Data da disponibilização: {fmt(avail)} ({wday(avail)})",
@@ -552,7 +552,10 @@ def save_pubs_txt(pubs: List[Dict], avail: date, pub: date) -> Path:
     ]
     for i, p in enumerate(pubs, 1):
         lines += [f"PUBLICAÇÃO {i}:", p["text"], "", "-" * 60, ""]
-    txt_path = BASE_DIR / f"publicacoes_{avail.isoformat()}.txt"
+    # Manhã: publicacoes_YYYY-MM-DD.txt (referência para a tarde)
+    # Tarde:  publicacoes_YYYY-MM-DD_tarde.txt (não sobrescreve a manhã)
+    suffix = "" if run_type == "morning" else "_tarde"
+    txt_path = BASE_DIR / f"publicacoes_{avail.isoformat()}{suffix}.txt"
     txt_path.write_text("\n".join(lines), encoding="utf-8")
     return txt_path
 
@@ -1647,7 +1650,7 @@ async def run(run_type: str, service: str = "claude") -> None:
         return
 
     # ── 3. Enviar para IA ─────────────────────────────────────────────────────
-    txt_path = save_pubs_txt(pubs, avail_date, pub_date)
+    txt_path = save_pubs_txt(pubs, avail_date, pub_date, run_type)
     log.info(f"Publicações salvas em: {txt_path}")
 
     # Claude: envia arquivo como anexo → gera artefato .docx

@@ -399,42 +399,37 @@ async def scrape(page: Page, today: date) -> List[Dict]:
         }
         if (result.length > 0) return result;
 
-        // ── 2. Fallback: dividir o corpo por padrão de cabeçalho de publicação ─
-        // O portal AASP exibe publicações do DJE com padrões de texto reconhecíveis.
+        // ── 2. Fallback: retorna o corpo completo para Python dividir por regex ─
         const body = (document.body.innerText || '').trim();
-        if (!body) return result;
-
-        // Divide por linhas que parecem início de uma publicação (SECRETARIA, TRIBUNAL, etc.)
-        const splitPatterns = [
-            /\n(?=SECRETARIA )/gi,
-            /\n(?=TRIBUNAL )/gi,
-            /\n(?=VARA )/gi,
-            /\n(?=COMARCA )/gi,
-            /\n(?=[0-9]{7}-[0-9]{2}[.][0-9]{4}[.][0-9][.][0-9]{2}[.][0-9]{4})/g
-        ];
-        let parts = null;
-        for (const pat of splitPatterns) {
-            const split = body.split(pat).map(s => s.trim()).filter(s => s.length > 100);
-            if (split.length > 1) { parts = split; break; }
-        }
-
-        if (parts && parts.length > 1) {
-            parts.forEach((p, i) => result.push({ idx: i, text: p, dataId: null }));
-        } else {
-            // Último recurso: corpo inteiro como um item
-            result.push({ idx: 0, text: body, dataId: null });
-        }
+        if (body) result.push({ idx: 0, text: body, dataId: null });
         return result;
     }""")
 
-    # Screenshot de diagnóstico sempre que o scraper cair no fallback de corpo completo
-    if len(items) == 1 and items[0].get("dataId") is None and items[0].get("idx") == 0:
-        scr = BASE_DIR / f"debug_scrape_{today.isoformat()}.png"
-        try:
-            await page.screenshot(path=str(scr), full_page=True)
-            log.warning(f"Scraper usou fallback (corpo completo). Screenshot salvo: {scr.name}")
-        except Exception:
-            pass
+    # Se o JS retornou apenas 1 item sem dataId, é o fallback de corpo completo.
+    # Tenta dividir em publicações individuais usando padrões do DJE/AASP.
+    if len(items) == 1 and not items[0].get("dataId"):
+        body_text = items[0].get("text", "")
+        split_patterns = [
+            r'\n(?=SECRETARIA )',
+            r'\n(?=TRIBUNAL )',
+            r'\n(?=VARA )',
+            r'\n(?=COMARCA )',
+            r'\n(?=\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4})',  # número CNJ
+        ]
+        for pat in split_patterns:
+            parts = [p.strip() for p in re.split(pat, body_text) if len(p.strip()) > 100]
+            if len(parts) > 1:
+                log.info(f"Corpo dividido em {len(parts)} publicações por padrão '{pat}'.")
+                items = [{"idx": i, "text": p, "dataId": None} for i, p in enumerate(parts)]
+                break
+        else:
+            # Último recurso: corpo inteiro como um item
+            scr = BASE_DIR / f"debug_scrape_{today.isoformat()}.png"
+            try:
+                await page.screenshot(path=str(scr), full_page=True)
+                log.warning(f"Scraper usou fallback (corpo completo). Screenshot salvo: {scr.name}")
+            except Exception:
+                pass
 
     today_str = today.strftime("%d/%m/%Y")
     pubs = []
@@ -444,7 +439,6 @@ async def scrape(page: Page, today: date) -> List[Dict]:
         if not text:
             continue
         if today_str in text or len(items) <= 3:
-            # pub_id() gera hash do texto — IDs únicos por conteúdo real, nunca estáticos
             pid = item.get("dataId") or pub_id(text)
             pubs.append({"id": pid, "text": text})
 

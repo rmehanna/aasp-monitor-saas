@@ -208,48 +208,51 @@ class AASPApp(tk.Tk):
         self._ai_radio_frame.pack(anchor="w")
         self._build_ai_radios()
 
-        # Botões de execução
+        # Botão de execução
         card = _card_inner(None, "EXECUÇÃO MANUAL")
         btn_frame = tk.Frame(card, bg=CARD)
         btn_frame.pack(fill="x", padx=16, pady=12)
 
-        self._btn_morning = self._big_button(
-            btn_frame, "🌅  Rodar Agora — Manhã",
-            "Coleta e analisa TODAS as publicações do dia",
+        self._btn_run = self._big_button(
+            btn_frame, "▶  Executar Análise",
+            "Coleta e analisa todas as publicações do dia",
             ACCENT, lambda: self._run("morning")
         )
-        self._btn_morning.pack(side="left", expand=True, fill="x", padx=(0, 8))
-
-        self._btn_afternoon = self._big_button(
-            btn_frame, "🌆  Rodar Agora — Tarde",
-            "Coleta apenas publicações NOVAS",
-            ACCENT2, lambda: self._run("afternoon")
-        )
-        self._btn_afternoon.pack(side="left", expand=True, fill="x", padx=(8, 0))
+        self._btn_run.pack(fill="x")
 
         # Agendamento
         sched_card = _card_inner(None, "AGENDAMENTO AUTOMÁTICO")
         sched_inner = tk.Frame(sched_card, bg=CARD)
         sched_inner.pack(fill="x", padx=16, pady=12)
 
-        self._var_morning   = tk.BooleanVar(value=False)
-        self._var_afternoon = tk.BooleanVar(value=False)
+        self._var_sched = tk.BooleanVar(value=False)
 
-        row_m = tk.Frame(sched_inner, bg=CARD)
-        row_m.pack(anchor="w", pady=3)
-        tk.Checkbutton(row_m, variable=self._var_morning,
+        row_cb = tk.Frame(sched_inner, bg=CARD)
+        row_cb.pack(anchor="w", pady=3)
+        tk.Checkbutton(row_cb, variable=self._var_sched,
                        font=FONT_MAIN, fg=TEXT, bg=CARD,
                        activebackground=CARD, selectcolor="#1A1A1A",
-                       text="  🕣  07:30  —  Análise matutina completa"
+                       text="  Ativar análise automática diária"
                        ).pack(side="left")
 
-        row_a = tk.Frame(sched_inner, bg=CARD)
-        row_a.pack(anchor="w", pady=3)
-        tk.Checkbutton(row_a, variable=self._var_afternoon,
-                       font=FONT_MAIN, fg=TEXT, bg=CARD,
-                       activebackground=CARD, selectcolor="#1A1A1A",
-                       text="  🕓  16:00  —  Análise vespertina (publicações novas)"
-                       ).pack(side="left")
+        row_time = tk.Frame(sched_inner, bg=CARD)
+        row_time.pack(anchor="w", pady=(6, 0))
+        tk.Label(row_time, text="Horário:", font=FONT_MAIN, fg=TEXT, bg=CARD).pack(side="left")
+        self._ent_hour = tk.Entry(row_time, font=FONT_MAIN, width=3,
+                                  bg="#2A2A2A", fg=TEXT, insertbackground=TEXT,
+                                  relief="flat", highlightthickness=1,
+                                  highlightcolor=ACCENT, highlightbackground="#444",
+                                  justify="center")
+        self._ent_hour.pack(side="left", padx=(8, 2))
+        tk.Label(row_time, text=":", font=FONT_BOLD, fg=TEXT, bg=CARD).pack(side="left")
+        self._ent_minute = tk.Entry(row_time, font=FONT_MAIN, width=3,
+                                    bg="#2A2A2A", fg=TEXT, insertbackground=TEXT,
+                                    relief="flat", highlightthickness=1,
+                                    highlightcolor=ACCENT, highlightbackground="#444",
+                                    justify="center")
+        self._ent_minute.pack(side="left", padx=(2, 8))
+        tk.Label(row_time, text="(formato 24h, ex: 07 e 30)",
+                 font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD).pack(side="left")
 
         self._lbl_sched_status = tk.Label(sched_inner,
             text="", font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD)
@@ -556,22 +559,39 @@ class AASPApp(tk.Tk):
 
     def _check_schedule(self):
         agents = Path.home() / "Library" / "LaunchAgents"
-        # Presença do arquivo plist é a fonte de verdade (deletamos ao desativar)
-        morning_on   = (agents / "com.aasp.monitor.morning.plist").exists()
-        afternoon_on = (agents / "com.aasp.monitor.afternoon.plist").exists()
+        sched_on = (agents / "com.aasp.monitor.daily.plist").exists()
+        # Compatibilidade com plist antigo (morning)
+        if not sched_on:
+            sched_on = (agents / "com.aasp.monitor.morning.plist").exists()
 
-        if hasattr(self, "_var_morning"):
-            self._var_morning.set(morning_on)
-            self._var_afternoon.set(afternoon_on)
+        if hasattr(self, "_var_sched"):
+            self._var_sched.set(sched_on)
 
-        if morning_on and afternoon_on:
-            txt, color = "✅  Manhã e tarde ativos.", SUCCESS
-        elif morning_on:
-            txt, color = "✅  Apenas manhã (07:30) ativo.", SUCCESS
-        elif afternoon_on:
-            txt, color = "✅  Apenas tarde (16:00) ativa.", SUCCESS
+        if sched_on:
+            # Ler o horário do plist para mostrar no status
+            plist = agents / "com.aasp.monitor.daily.plist"
+            if not plist.exists():
+                plist = agents / "com.aasp.monitor.morning.plist"
+            hour, minute = 7, 30
+            try:
+                import plistlib
+                data = plistlib.loads(plist.read_bytes())
+                cal = data.get("StartCalendarInterval", {})
+                hour   = cal.get("Hour", 7)
+                minute = cal.get("Minute", 30)
+            except Exception:
+                pass
+            txt, color = f"✅  Análise automática ativa às {hour:02d}:{minute:02d}.", SUCCESS
+            if hasattr(self, "_ent_hour"):
+                self._ent_hour.delete(0, "end")
+                self._ent_hour.insert(0, f"{hour:02d}")
+                self._ent_minute.delete(0, "end")
+                self._ent_minute.insert(0, f"{minute:02d}")
         else:
             txt, color = "❌  Agendamento inativo.", DANGER
+            if hasattr(self, "_ent_hour") and not self._ent_hour.get():
+                self._ent_hour.insert(0, "07")
+                self._ent_minute.insert(0, "30")
 
         self._lbl_sched_status.config(text=txt, fg=color)
 
@@ -622,9 +642,8 @@ class AASPApp(tk.Tk):
             self._ai_var.set(fallback)
 
         ai_label = next((l for k, l, _ in AI_SERVICES if k == service), service)
-        label    = "Manhã" if mode == "morning" else "Tarde"
-        self._set_status(f"Rodando — {label} ({ai_label})...", WARNING, "●")
-        self._log(f"\n▶  Iniciando: {label} via {ai_label}\n{'─'*50}\n")
+        self._set_status(f"Rodando — {ai_label}...", WARNING, "●")
+        self._log(f"\n▶  Iniciando análise via {ai_label}\n{'─'*50}\n")
 
         def worker():
             try:
@@ -744,8 +763,8 @@ class AASPApp(tk.Tk):
         self.after(0, self._refresh_status)
         self.after(0, lambda: self._set_status("Pronto", SUCCESS, "●"))
 
-    def _make_plist(self, label: str, hour: int, minute: int) -> str:
-        """Gera conteúdo do plist para o LaunchAgent."""
+    def _make_plist(self, hour: int, minute: int) -> str:
+        """Gera conteúdo do plist para o LaunchAgent diário."""
         py  = str(VENV_PY)
         scr = str(MAIN_SCRIPT)
         return f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -753,20 +772,20 @@ class AASPApp(tk.Tk):
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>          <string>com.aasp.monitor.{label}</string>
+    <key>Label</key>          <string>com.aasp.monitor.daily</string>
     <key>ProgramArguments</key>
     <array>
         <string>{py}</string>
         <string>{scr}</string>
-        <string>{"morning" if label == "morning" else "afternoon"}</string>
+        <string>morning</string>
     </array>
     <key>StartCalendarInterval</key>
     <dict>
         <key>Hour</key>   <integer>{hour}</integer>
         <key>Minute</key> <integer>{minute}</integer>
     </dict>
-    <key>StandardOutPath</key>   <string>{BASE_DIR}/{label}.log</string>
-    <key>StandardErrorPath</key> <string>{BASE_DIR}/{label}_err.log</string>
+    <key>StandardOutPath</key>   <string>{BASE_DIR}/daily.log</string>
+    <key>StandardErrorPath</key> <string>{BASE_DIR}/daily_err.log</string>
     <key>RunAtLoad</key> <false/>
 </dict>
 </plist>"""
@@ -811,35 +830,39 @@ class AASPApp(tk.Tk):
     def _save_schedule(self):
         agents = Path.home() / "Library" / "LaunchAgents"
         agents.mkdir(parents=True, exist_ok=True)
-        want_morning   = self._var_morning.get()
-        want_afternoon = self._var_afternoon.get()
+        want = self._var_sched.get()
 
-        def enable(label, hour, minute):
-            plist_path = agents / f"com.aasp.monitor.{label}.plist"
-            content = self._make_plist(label, hour, minute)
-            plist_path.write_text(content)
-            subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True)
-            subprocess.run(["launchctl", "load",   str(plist_path)], capture_output=True)
+        # Validar horário
+        try:
+            hour   = int(self._ent_hour.get().strip())
+            minute = int(self._ent_minute.get().strip())
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Horário inválido",
+                "Digite hora (0–23) e minuto (0–59) válidos.")
+            return
 
-        def disable(label):
-            plist_path = agents / f"com.aasp.monitor.{label}.plist"
-            if plist_path.exists():
-                subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True)
-                plist_path.unlink()
+        daily_path = agents / "com.aasp.monitor.daily.plist"
+        # Remove plists antigos (morning/afternoon) se existirem
+        for old in ["morning", "afternoon"]:
+            p = agents / f"com.aasp.monitor.{old}.plist"
+            if p.exists():
+                subprocess.run(["launchctl", "unload", str(p)], capture_output=True)
+                p.unlink()
 
-        if want_morning:
-            enable("morning", 7, 30)
+        if want:
+            daily_path.write_text(self._make_plist(hour, minute))
+            subprocess.run(["launchctl", "unload", str(daily_path)], capture_output=True)
+            subprocess.run(["launchctl", "load",   str(daily_path)], capture_output=True)
         else:
-            disable("morning")
+            if daily_path.exists():
+                subprocess.run(["launchctl", "unload", str(daily_path)], capture_output=True)
+                daily_path.unlink()
 
-        if want_afternoon:
-            enable("afternoon", 16, 0)
-        else:
-            disable("afternoon")
-
-        # Catch-up: ativo se qualquer agendamento estiver ligado
+        # Catch-up
         catchup_path = agents / "com.aasp.monitor.catchup.plist"
-        if want_morning or want_afternoon:
+        if want:
             catchup_path.write_text(self._make_catchup_plist())
             subprocess.run(["launchctl", "unload", str(catchup_path)], capture_output=True)
             subprocess.run(["launchctl", "load",   str(catchup_path)], capture_output=True)
@@ -850,12 +873,10 @@ class AASPApp(tk.Tk):
 
         self._check_schedule()
 
-        if want_morning and want_afternoon:
-            msg = "Manhã (07:30) e tarde (16:00) ativados.\n✅ Catch-up ativado: se o Mac estiver desligado no horário, a análise rodará ao ligar."
-        elif want_morning:
-            msg = "Apenas manhã (07:30) ativada.\n✅ Catch-up ativado: a análise rodará ao ligar o Mac, se necessário."
-        elif want_afternoon:
-            msg = "Apenas tarde (16:00) ativada.\n✅ Catch-up ativado: a análise rodará ao ligar o Mac, se necessário."
+        if want:
+            msg = (f"Análise automática ativa às {hour:02d}:{minute:02d}.\n"
+                   "✅ Catch-up ativo: se o Mac estiver desligado no horário, "
+                   "a análise rodará ao ligar.")
         else:
             msg = "Agendamento automático desativado."
         messagebox.showinfo("Agendamento salvo", msg)

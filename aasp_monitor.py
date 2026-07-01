@@ -1494,9 +1494,8 @@ def generate_docx(pubs: List[Dict], response: str, run_type: str,
              size=8, color=_LGRAY)
     footer.paragraph_format.space_before = Pt(12)
 
-    ts     = datetime.now().strftime("%Y-%m-%d_%H-%M")
-    suffix = "manha" if run_type == "morning" else "tarde"
-    path   = OUTPUT_DIR / f"AASP_{ts}_{suffix}.docx"
+    ts   = datetime.now().strftime("%Y-%m-%d_%H-%M")
+    path = OUTPUT_DIR / f"AASP_{ts}.docx"
     doc.save(str(path))
     log.info(f"Relatório salvo: {path}")
     return path
@@ -1685,9 +1684,8 @@ async def run(run_type: str, service: str = "claude") -> None:
         notify("AASP Monitor ❌", f"{ai_label}: análise não concluída (resposta vazia).")
         return
 
-    ts     = datetime.now().strftime("%Y-%m-%d_%H-%M")
-    suffix = "manha" if run_type == "morning" else "tarde"
-    final_path = OUTPUT_DIR / f"AASP_{ts}_{suffix}.docx"
+    ts         = datetime.now().strftime("%Y-%m-%d_%H-%M")
+    final_path = OUTPUT_DIR / f"AASP_{ts}.docx"
 
     if service == "claude" and downloaded and downloaded.exists():
         downloaded.rename(final_path)

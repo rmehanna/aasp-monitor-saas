@@ -1568,6 +1568,26 @@ def _sb_request(method: str, url: str, key: str,
         return json.loads(r.read()) if r.length != 0 else {}
 
 
+def build_baseline_structured(pubs_raw: List[Dict]) -> dict:
+    """JSON mínimo construído a partir dos dados brutos da API AASP.
+    Garante que processo_cnj e tipo_ato sejam sempre preenchidos,
+    independentemente de a captura do JSON via IA funcionar ou não."""
+    publicacoes = []
+    for i, pub in enumerate(pubs_raw, 1):
+        publicacoes.append({
+            "numero":          i,
+            "processo_cnj":    pub.get("processo") or None,
+            "tipo_ato":        pub.get("titulo") or None,
+            "cliente_rogerio": None,
+            "polo_cliente":    None,
+            "parte_adversa":   None,
+            "resumo":          (pub.get("text") or "")[:300].strip() or None,
+            "sem_providencia": True,
+            "providencias":    [],
+        })
+    return {"publicacoes": publicacoes}
+
+
 def send_to_supabase(cfg: dict, docx_path: Path, structured: dict,
                      run_type: str, avail_date: date, pub_date: date,
                      pubs_raw: List[Dict]) -> None:
@@ -1700,7 +1720,9 @@ async def run(run_type: str, service: str = "claude") -> None:
         attach_file_arg = None
         log.info("Modo: texto embutido no prompt (sem anexo de arquivo)")
 
-    structured = {"publicacoes": []}
+    # Baseline sempre preenchido com dados da API AASP (CNJ, título, resumo inicial).
+    # Substituído pelo JSON da IA se a captura via browser funcionar.
+    structured = build_baseline_structured(pubs)
 
     async with async_playwright() as pw:
         ctx = await ai_ctx(pw, service)
@@ -1721,11 +1743,13 @@ async def run(run_type: str, service: str = "claude") -> None:
                 downloaded = await try_download_artifact(page, service, OUTPUT_DIR)
 
             # Segunda mensagem → JSON estruturado para envio ao Supabase
+            # Usa detecção por estabilidade de texto (não por botão de stop,
+            # que permanece visível durante tool calls do Claude).
             if response:
                 log.info(f"[{ai_label}] Solicitando estruturação em JSON...")
-                svc       = AI_SERVICES[service]
+                svc_      = AI_SERVICES[service]
                 input_el  = None
-                for sel in svc["input"]:
+                for sel in svc_["input"]:
                     try:
                         el = page.locator(sel).first
                         if await el.count():
@@ -1734,30 +1758,12 @@ async def run(run_type: str, service: str = "claude") -> None:
                     except Exception:
                         continue
                 if input_el:
-                    # Conta mensagens existentes antes de enviar PROMPT_JSON
-                    msg_count_before = 0
-                    try:
-                        msg_count_before = await page.evaluate(f"""() => {{
-                            const sels = {json.dumps(svc["response"])};
-                            for (const sel of sels) {{
-                                const els = document.querySelectorAll(sel);
-                                if (els.length > 0) return els.length;
-                            }}
-                            return 0;
-                        }}""")
-                    except Exception:
-                        pass
+                    _resp_sels = json.dumps(svc_["response"])
 
-                    await _send_text_message(page, service, input_el, PROMPT_JSON)
-                    log.info(f"[{ai_label}] Aguardando JSON (máx. 3 min)...")
-                    await asyncio.sleep(6)
-                    json_text = ""
-                    for _ in range(45):  # 45 x 4s = 3 min
-                        await asyncio.sleep(4)
-                        # Verifica se uma nova mensagem apareceu
+                    async def _count_msgs():
                         try:
-                            msg_count_now = await page.evaluate(f"""() => {{
-                                const sels = {json.dumps(svc["response"])};
+                            return await page.evaluate(f"""() => {{
+                                const sels = {_resp_sels};
                                 for (const sel of sels) {{
                                     const els = document.querySelectorAll(sel);
                                     if (els.length > 0) return els.length;
@@ -1765,37 +1771,64 @@ async def run(run_type: str, service: str = "claude") -> None:
                                 return 0;
                             }}""")
                         except Exception:
-                            msg_count_now = msg_count_before
-                        if msg_count_now <= msg_count_before:
-                            continue  # Nova mensagem ainda não apareceu
-                        still_streaming = any([
-                            await page.locator(sel).first.is_visible()
-                            for sel in svc["stop"]
-                            if await page.locator(sel).first.count()
-                        ] or [False])
-                        if not still_streaming:
-                            try:
-                                result = await page.evaluate(f"""() => {{
-                                    const sels = {json.dumps(svc["response"])};
-                                    for (const sel of sels) {{
-                                        const els = document.querySelectorAll(sel);
-                                        if (els.length > 0) {{
-                                            const texts = Array.from(els)
-                                                .map(e => (e.innerText || '').trim())
-                                                .filter(t => t.length > 30);
-                                            if (texts.length > 0) return texts[texts.length - 1];
-                                        }}
+                            return 0
+
+                    async def _last_msg_text():
+                        try:
+                            return await page.evaluate(f"""() => {{
+                                const sels = {_resp_sels};
+                                for (const sel of sels) {{
+                                    const els = document.querySelectorAll(sel);
+                                    if (els.length > 0) {{
+                                        const texts = Array.from(els)
+                                            .map(e => (e.innerText || '').trim())
+                                            .filter(t => t.length > 30);
+                                        if (texts.length > 0) return texts[texts.length - 1];
                                     }}
-                                    return '';
-                                }}""")
-                                if result and len(result) > 30:
-                                    json_text = result
-                                    break
-                            except Exception:
-                                pass
-                    structured = parse_json_response(json_text)
-                log.info(f"[{ai_label}] JSON extraído: "
-                         f"{len(structured.get('publicacoes', []))} publicação(ões).")
+                                }}
+                                return '';
+                            }}""")
+                        except Exception:
+                            return ""
+
+                    msg_count_before = await _count_msgs()
+                    await _send_text_message(page, service, input_el, PROMPT_JSON)
+                    log.info(f"[{ai_label}] Aguardando JSON (estabilidade, máx. 4 min)...")
+                    await asyncio.sleep(8)
+
+                    json_text    = ""
+                    last_seen    = ""
+                    stable_ticks = 0
+                    for _ in range(60):  # 60 x 4s = 4 min
+                        await asyncio.sleep(4)
+                        if await _count_msgs() <= msg_count_before:
+                            continue  # nova mensagem ainda não apareceu
+                        current = await _last_msg_text()
+                        if not current:
+                            continue
+                        if current == last_seen:
+                            stable_ticks += 1
+                            if stable_ticks >= 2:  # estável por ≥8s → resposta completa
+                                json_text = current
+                                break
+                        else:
+                            stable_ticks = 0
+                            last_seen    = current
+
+                    ai_structured = parse_json_response(json_text)
+                    if ai_structured.get("publicacoes"):
+                        # Preenche processo_cnj ausente com dado da API AASP
+                        for ai_pub in ai_structured["publicacoes"]:
+                            if not ai_pub.get("processo_cnj"):
+                                idx = (ai_pub.get("numero") or 1) - 1
+                                if 0 <= idx < len(pubs):
+                                    ai_pub["processo_cnj"] = pubs[idx].get("processo") or None
+                        structured = ai_structured
+                        log.info(f"[{ai_label}] JSON da IA aceito: "
+                                 f"{len(structured['publicacoes'])} publicação(ões).")
+                    else:
+                        log.info(f"[{ai_label}] JSON da IA vazio — usando baseline da API AASP.")
+            log.info(f"Supabase: {len(structured.get('publicacoes', []))} pub(s) prontas para envio.")
         finally:
             await ctx.close()
 

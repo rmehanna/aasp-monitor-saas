@@ -396,6 +396,57 @@ _PROMPT_TEXT = (
     "Sua resposta será convertida automaticamente em documento Word pelo sistema."
 )
 
+PROMPT_JSON = """\
+Com base na análise que você acabou de fazer — incluindo o documento gerado, \
+se houver — gere um JSON estruturado com os dados de cada publicação. \
+Retorne APENAS o JSON válido, sem texto antes ou depois, \
+sem blocos de código markdown (não use ```json). Formato:
+{
+  "publicacoes": [
+    {
+      "numero": 1,
+      "processo_cnj": "0000000-00.0000.0.00.0000",
+      "tipo_ato": "Sentença",
+      "cliente_rogerio": "Nome do cliente ou null",
+      "polo_cliente": "ativo",
+      "parte_adversa": "Nome ou null",
+      "resumo": "Resumo breve da decisão",
+      "sem_providencia": false,
+      "providencias": [
+        {
+          "descricao": "Recurso de Apelação",
+          "destinatario": "Rogério",
+          "prazo_dias": 15,
+          "prazo_adm": "2025-07-10",
+          "prazo_fatal": "2025-07-12"
+        }
+      ]
+    }
+  ]
+}
+Regras:
+- Datas no formato AAAA-MM-DD.
+- polo_cliente: "ativo", "passivo" ou null.
+- Se não houver providências: providencias = [] e sem_providencia = true.
+- Se não souber o CNJ: processo_cnj = null.
+- Se houver múltiplas providências, liste todas em providencias[].
+- Publicações idênticas descartadas na análise: inclua com providencias = [] e sem_providencia = true.\
+"""
+
+
+def parse_json_response(text: str) -> dict:
+    """Extrai e parseia o JSON da resposta da IA."""
+    text = re.sub(r"```(?:json)?", "", text).strip().rstrip("`").strip()
+    match = re.search(r'\{[\s\S]*\}', text)
+    if match:
+        text = match.group(0)
+    try:
+        return json.loads(text)
+    except Exception as e:
+        log.warning(f"Não foi possível parsear JSON da resposta: {e}")
+        return {"publicacoes": []}
+
+
 def get_prompt(service: str, txt_path: Optional[Path] = None) -> str:
     """Para Claude: retorna o prompt de artefato (arquivo será anexado separadamente).
     Para demais serviços: embute o conteúdo do .txt diretamente no prompt,
@@ -1443,6 +1494,69 @@ async def init_ai_service(service: str) -> None:
         print(f"   Se você completou o login corretamente, tente executar uma análise para verificar.")
     print(f"Configuração do {label} concluída.")
 
+def send_to_supabase(cfg: dict, docx_path: Path, structured: dict,
+                     run_type: str, avail_date: date, pub_date: date,
+                     pubs_raw: List[Dict]) -> None:
+    """Faz upload do .docx e insere os dados estruturados no Supabase."""
+    try:
+        from supabase import create_client
+    except ImportError:
+        log.warning("Biblioteca 'supabase' não instalada. Execute: pip install supabase")
+        return
+    url = cfg.get("supabase_url", "")
+    key = cfg.get("supabase_service_role_key", "")
+    if not url or not key:
+        log.warning("Credenciais Supabase não configuradas — envio ignorado.")
+        return
+    try:
+        sb = create_client(url, key)
+        # 1. Upload do .docx para o Storage
+        storage_path = f"{avail_date.isoformat()}_{run_type}_{docx_path.name}"
+        with open(docx_path, "rb") as f:
+            sb.storage.from_("publication-reports").upload(
+                storage_path, f.read(),
+                file_options={"content-type":
+                    "application/vnd.openxmlformats-officedocument"
+                    ".wordprocessingml.document"}
+            )
+        file_url = (f"{url}/storage/v1/object/public/"
+                    f"publication-reports/{storage_path}")
+        # 2. Inserir publication_report
+        report_res = sb.table("publication_reports").insert({
+            "period":     run_type,
+            "avail_date": avail_date.isoformat(),
+            "pub_date":   pub_date.isoformat(),
+            "file_url":   file_url,
+            "total_pubs": len(pubs_raw),
+        }).execute()
+        report_id = report_res.data[0]["id"]
+        # 3. Inserir cada publicação estruturada
+        for pub in structured.get("publicacoes", []):
+            cnj = pub.get("processo_cnj") or ""
+            if not cnj and pub.get("numero"):
+                idx = pub["numero"] - 1
+                if 0 <= idx < len(pubs_raw):
+                    cnj = pubs_raw[idx].get("processo", "")
+            sb.table("publications").insert({
+                "report_id":       report_id,
+                "numero":          pub.get("numero"),
+                "processo_cnj":    cnj or None,
+                "tipo_ato":        pub.get("tipo_ato"),
+                "cliente_rogerio": pub.get("cliente_rogerio"),
+                "polo_cliente":    pub.get("polo_cliente"),
+                "parte_adversa":   pub.get("parte_adversa"),
+                "resumo":          pub.get("resumo"),
+                "providencias":    pub.get("providencias", []),
+                "sem_providencia": pub.get("sem_providencia", False),
+                "status":          "pendente",
+            }).execute()
+        log.info(f"Supabase: relatório e "
+                 f"{len(structured.get('publicacoes', []))} "
+                 f"publicação(ões) enviada(s) com sucesso.")
+    except Exception as e:
+        log.warning(f"Envio ao Supabase falhou (relatório local preservado): {e}")
+
+
 # ─── Execução principal ───────────────────────────────────────────────────────
 async def run(run_type: str, service: str = "claude") -> None:
     if service not in AI_SERVICES:
@@ -1509,6 +1623,8 @@ async def run(run_type: str, service: str = "claude") -> None:
         attach_file_arg = None
         log.info("Modo: texto embutido no prompt (sem anexo de arquivo)")
 
+    structured = {"publicacoes": []}
+
     async with async_playwright() as pw:
         ctx = await ai_ctx(pw, service)
         page = await ctx.new_page()
@@ -1526,6 +1642,14 @@ async def run(run_type: str, service: str = "claude") -> None:
             downloaded = None
             if service == "claude":
                 downloaded = await try_download_artifact(page, service, OUTPUT_DIR)
+
+            # Segunda mensagem → JSON estruturado para envio ao Supabase
+            if response:
+                log.info(f"[{ai_label}] Solicitando estruturação em JSON...")
+                json_text = await ai_send_and_receive(page, service, PROMPT_JSON)
+                structured = parse_json_response(json_text)
+                log.info(f"[{ai_label}] JSON extraído: "
+                         f"{len(structured.get('publicacoes', []))} publicação(ões).")
         finally:
             await ctx.close()
 
@@ -1554,6 +1678,8 @@ async def run(run_type: str, service: str = "claude") -> None:
 
     # Marca que esta análise foi executada hoje (usado pelo catch-up)
     (BASE_DIR / f"ran_{today}_{run_type}").touch()
+
+    send_to_supabase(cfg, path, structured, run_type, avail_date, pub_date, pubs)
 
     notify("AASP Monitor ✅", f"{len(pubs)} publicação(ões) — {path.name}")
     print(f"\n✅ Relatório gerado: {path}\n")

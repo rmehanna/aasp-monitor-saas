@@ -1494,42 +1494,58 @@ async def init_ai_service(service: str) -> None:
         print(f"   Se você completou o login corretamente, tente executar uma análise para verificar.")
     print(f"Configuração do {label} concluída.")
 
+def _sb_request(method: str, url: str, key: str,
+                 body=None, data: bytes = None, content_type: str = "application/json"):
+    """Faz uma requisição HTTP à API REST do Supabase usando apenas urllib."""
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": content_type,
+    }
+    if method in ("POST", "PUT", "PATCH") and body is not None and data is None:
+        data = json.dumps(body).encode()
+        headers["Prefer"] = "return=representation"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read()) if r.length != 0 else {}
+
+
 def send_to_supabase(cfg: dict, docx_path: Path, structured: dict,
                      run_type: str, avail_date: date, pub_date: date,
                      pubs_raw: List[Dict]) -> None:
-    """Faz upload do .docx e insere os dados estruturados no Supabase."""
-    try:
-        from supabase import create_client
-    except ImportError:
-        log.warning("Biblioteca 'supabase' não instalada. Execute: pip install supabase")
-        return
-    url = cfg.get("supabase_url", "")
-    key = cfg.get("supabase_service_role_key", "")
-    if not url or not key:
+    """Faz upload do .docx e insere os dados estruturados no Supabase (via REST puro)."""
+    sb_url = cfg.get("supabase_url", "").rstrip("/")
+    key    = cfg.get("supabase_service_role_key", "")
+    if not sb_url or not key:
         log.warning("Credenciais Supabase não configuradas — envio ignorado.")
         return
     try:
-        sb = create_client(url, key)
         # 1. Upload do .docx para o Storage
         storage_path = f"{avail_date.isoformat()}_{run_type}_{docx_path.name}"
         with open(docx_path, "rb") as f:
-            sb.storage.from_("publication-reports").upload(
-                storage_path, f.read(),
-                file_options={"content-type":
-                    "application/vnd.openxmlformats-officedocument"
-                    ".wordprocessingml.document"}
-            )
-        file_url = (f"{url}/storage/v1/object/public/"
-                    f"publication-reports/{storage_path}")
+            docx_bytes = f.read()
+        _sb_request(
+            "POST",
+            f"{sb_url}/storage/v1/object/publication-reports/{storage_path}",
+            key, data=docx_bytes,
+            content_type="application/vnd.openxmlformats-officedocument"
+                         ".wordprocessingml.document",
+        )
+        file_url = f"{sb_url}/storage/v1/object/public/publication-reports/{storage_path}"
+
         # 2. Inserir publication_report
-        report_res = sb.table("publication_reports").insert({
-            "period":     run_type,
-            "avail_date": avail_date.isoformat(),
-            "pub_date":   pub_date.isoformat(),
-            "file_url":   file_url,
-            "total_pubs": len(pubs_raw),
-        }).execute()
-        report_id = report_res.data[0]["id"]
+        report_res = _sb_request(
+            "POST", f"{sb_url}/rest/v1/publication_reports", key,
+            body={
+                "period":     run_type,
+                "avail_date": avail_date.isoformat(),
+                "pub_date":   pub_date.isoformat(),
+                "file_url":   file_url,
+                "total_pubs": len(pubs_raw),
+            },
+        )
+        report_id = report_res[0]["id"] if isinstance(report_res, list) else report_res["id"]
+
         # 3. Inserir cada publicação estruturada
         for pub in structured.get("publicacoes", []):
             cnj = pub.get("processo_cnj") or ""
@@ -1537,19 +1553,22 @@ def send_to_supabase(cfg: dict, docx_path: Path, structured: dict,
                 idx = pub["numero"] - 1
                 if 0 <= idx < len(pubs_raw):
                     cnj = pubs_raw[idx].get("processo", "")
-            sb.table("publications").insert({
-                "report_id":       report_id,
-                "numero":          pub.get("numero"),
-                "processo_cnj":    cnj or None,
-                "tipo_ato":        pub.get("tipo_ato"),
-                "cliente_rogerio": pub.get("cliente_rogerio"),
-                "polo_cliente":    pub.get("polo_cliente"),
-                "parte_adversa":   pub.get("parte_adversa"),
-                "resumo":          pub.get("resumo"),
-                "providencias":    pub.get("providencias", []),
-                "sem_providencia": pub.get("sem_providencia", False),
-                "status":          "pendente",
-            }).execute()
+            _sb_request(
+                "POST", f"{sb_url}/rest/v1/publications", key,
+                body={
+                    "report_id":       report_id,
+                    "numero":          pub.get("numero"),
+                    "processo_cnj":    cnj or None,
+                    "tipo_ato":        pub.get("tipo_ato"),
+                    "cliente_rogerio": pub.get("cliente_rogerio"),
+                    "polo_cliente":    pub.get("polo_cliente"),
+                    "parte_adversa":   pub.get("parte_adversa"),
+                    "resumo":          pub.get("resumo"),
+                    "providencias":    pub.get("providencias", []),
+                    "sem_providencia": pub.get("sem_providencia", False),
+                    "status":          "pendente",
+                },
+            )
         log.info(f"Supabase: relatório e "
                  f"{len(structured.get('publicacoes', []))} "
                  f"publicação(ões) enviada(s) com sucesso.")

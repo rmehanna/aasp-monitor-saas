@@ -362,47 +362,27 @@ class AASPApp(tk.Tk):
         def _card_inner(parent_ignored, title=""):
             return _orig_card(inner, title)
 
-        # Credenciais AASP
-        card = _card_inner(None, "CREDENCIAIS DO PORTAL AASP")
+        # Chave API AASP
+        card = _card_inner(None, "ACESSO À API AASP")
         form = tk.Frame(card, bg=CARD)
         form.pack(fill="x", padx=16, pady=12)
 
-        tk.Label(form, text="CPF (portal AASP):", font=FONT_MAIN,
-                 fg=TEXT, bg=CARD).grid(row=0, column=0, sticky="w", pady=6)
-        self._ent_cpf = tk.Entry(form, font=FONT_MAIN, width=30,
-                                  bg="#3A2020", fg=TEXT, insertbackground=TEXT,
-                                  relief="flat", bd=6)
-        self._ent_cpf.grid(row=0, column=1, sticky="w", padx=(12, 0), pady=6)
+        tk.Label(form,
+                 text="Chave de acesso fornecida pela AASP ao associado.\n"
+                      "Utilizada para consultar publicações via API (sem necessidade de login).",
+                 font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD, justify="left").pack(anchor="w", pady=(0, 10))
 
-        tk.Label(form, text="Senha:", font=FONT_MAIN,
-                 fg=TEXT, bg=CARD).grid(row=1, column=0, sticky="w", pady=6)
-        self._ent_senha = tk.Entry(form, font=FONT_MAIN, width=30, show="●",
-                                    bg="#3A2020", fg=TEXT, insertbackground=TEXT,
-                                    relief="flat", bd=6)
-        self._ent_senha.grid(row=1, column=1, sticky="w", padx=(12, 0), pady=6)
+        row_chave = tk.Frame(form, bg=CARD)
+        row_chave.pack(anchor="w")
+        tk.Label(row_chave, text="Chave AASP:", font=FONT_MAIN,
+                 fg=TEXT, bg=CARD).pack(side="left")
+        self._ent_chave = tk.Entry(row_chave, font=FONT_MONO, width=36,
+                                   bg="#3A2020", fg=TEXT, insertbackground=TEXT,
+                                   relief="flat", bd=6)
+        self._ent_chave.pack(side="left", padx=(12, 0))
 
-        self._var_show = tk.BooleanVar(value=False)
-        tk.Checkbutton(form, text="Mostrar senha", variable=self._var_show,
-                       command=self._toggle_senha, font=FONT_SMALL,
-                       fg=TEXT_MUTED, bg=CARD, activebackground=CARD,
-                       selectcolor=CARD).grid(row=2, column=1, sticky="w", padx=(12, 0))
-
-        self._make_btn(form, "💾  Salvar Credenciais", self._save_credentials,
-                       BTN, BTN_HOVER).grid(row=3, column=1, sticky="w",
-                                            padx=(12, 0), pady=(14, 0))
-
-        # Configuração do portal AASP
-        aasp_sess = _card_inner(None, "PORTAL AASP — SESSÃO DO BROWSER")
-        aasp_inner = tk.Frame(aasp_sess, bg=CARD)
-        aasp_inner.pack(fill="x", padx=16, pady=12)
-
-        tk.Label(aasp_inner,
-                 text="Configure a sessão de login do portal AASP (fazer apenas 1 vez).",
-                 font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD).pack(anchor="w", pady=(0, 8))
-
-        self._make_btn(aasp_inner, "🔐  Configurar sessão AASP",
-                       lambda: self._init_session("--init-aasp", "AASP"),
-                       BTN, BTN_HOVER).pack(anchor="w")
+        self._make_btn(form, "💾  Salvar Chave", self._save_chave,
+                       BTN, BTN_HOVER).pack(anchor="w", pady=(12, 0))
 
         # Retenção de arquivos .txt
         ret_card = _card_inner(None, "ARQUIVOS DE PUBLICAÇÕES (.TXT)")
@@ -458,10 +438,8 @@ class AASPApp(tk.Tk):
                        self._run_install, WARNING, WARNING_H).pack(anchor="w", pady=(10, 0))
 
         cfg = load_config()
-        if cfg.get("cpf"):
-            self._ent_cpf.insert(0, cfg["cpf"])
-        if cfg.get("senha"):
-            self._ent_senha.insert(0, cfg["senha"])
+        if cfg.get("chave_aasp"):
+            self._ent_chave.insert(0, cfg["chave_aasp"])
         self._ent_retention.insert(0, str(cfg.get("txt_retention_days", 30)))
 
         tk.Frame(inner, bg=BG, height=20).pack()
@@ -697,25 +675,21 @@ class AASPApp(tk.Tk):
         self._log_text.delete("1.0", "end")
         self._log_text.config(state="disabled")
 
-    def _toggle_senha(self):
-        self._ent_senha.config(show="" if self._var_show.get() else "●")
-
-    def _save_credentials(self):
-        cpf   = self._ent_cpf.get().strip()
-        senha = self._ent_senha.get()
-        if not cpf or not senha:
-            messagebox.showerror("Erro", "Preencha CPF e senha.")
+    def _save_chave(self):
+        chave = self._ent_chave.get().strip()
+        if not chave:
+            messagebox.showerror("Erro", "Preencha a chave de acesso AASP.")
             return
-        save_config_fields(cpf=cpf, senha=senha)
-        messagebox.showinfo("Salvo", "Credenciais salvas com sucesso.")
+        save_config_fields(chave_aasp=chave)
+        messagebox.showinfo("Salvo", "Chave AASP salva com sucesso.")
         self._refresh_status()
 
     def _init_session(self, flag: str, label: str):
         if not is_installed():
             messagebox.showerror("Não instalado", "Instale as dependências primeiro.")
             return
-        if flag != "--init-aasp" and not is_configured():
-            messagebox.showerror("Não configurado", "Salve as credenciais AASP primeiro.")
+        if not is_configured():
+            messagebox.showerror("Não configurado", "Salve a chave AASP primeiro.")
             return
         if not messagebox.askyesno("Configurar sessão",
                 f"Será aberto um browser para configurar a sessão do {label}.\n\n"

@@ -5,8 +5,6 @@ Rogério Braz Mehanna Khamis
 
 Uso:
     python3 aasp_monitor.py morning [--ai claude|chatgpt|gemini|deepseek]
-    python3 aasp_monitor.py afternoon [--ai claude|chatgpt|gemini|deepseek]
-    python3 aasp_monitor.py --init-aasp
     python3 aasp_monitor.py --init-claude
     python3 aasp_monitor.py --init-chatgpt
     python3 aasp_monitor.py --init-gemini
@@ -15,11 +13,13 @@ Uso:
 
 import sys
 import json
+import ssl
 import asyncio
 import logging
 import hashlib
 import re
 import subprocess
+import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import List, Dict, Set, Optional
@@ -41,6 +41,51 @@ OUTPUT_DIR    = HOME / "Downloads"
 
 for _d in [BASE_DIR, PROCESSED_DIR, SESSIONS_DIR]:
     _d.mkdir(exist_ok=True)
+
+# ─── API AASP ────────────────────────────────────────────────────────────────
+AASP_API = "https://intimacaoapi.aasp.org.br/api/Associado/intimacao/json"
+
+def _ssl_ctx() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+def fetch_publications(chave: str, data: date) -> List[Dict]:
+    """Consulta a API AASP e retorna lista de publicações do dia."""
+    url = (f"{AASP_API}?chave={chave}"
+           f"&data={data.strftime('%Y-%m-%d')}&diferencial=false")
+    log.info(f"Consultando API AASP: {data.strftime('%d/%m/%Y')}")
+    req = urllib.request.Request(
+        url, headers={"Accept": "application/json", "User-Agent": "AASPMonitor/1.0"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=_ssl_ctx()) as r:
+            data_json = json.loads(r.read())
+    except Exception as e:
+        raise RuntimeError(f"Erro ao consultar API AASP: {e}")
+
+    if data_json.get("erro"):
+        raise RuntimeError(f"API AASP retornou erro: {data_json['erro']}")
+
+    intimacoes = data_json.get("intimacoes", [])
+    pubs = []
+    for item in intimacoes:
+        texto = (item.get("textoPublicacao") or "").strip()
+        if not texto:
+            continue
+        pid = str(item.get("codigoRelacionamento") or
+                  item.get("numeroPublicacao") or
+                  pub_id(texto))
+        pubs.append({
+            "id":     pid,
+            "text":   texto,
+            "titulo": item.get("titulo", ""),
+            "processo": item.get("numeroUnicoProcesso", ""),
+        })
+
+    log.info(f"API AASP: {len(pubs)} publicação(ões) encontrada(s).")
+    return pubs
 
 # ─── Logging ─────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -115,11 +160,10 @@ def pub_id(text: str) -> str:
 # ─── Configuração ─────────────────────────────────────────────────────────────
 def load_config() -> Dict:
     if not CONFIG_FILE.exists():
-        sys.exit("❌ Config não encontrada. Configure CPF e senha no app.")
+        sys.exit("❌ Config não encontrada. Configure a chave AASP no app.")
     cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    for k in ("cpf", "senha"):
-        if not cfg.get(k):
-            sys.exit(f"❌ Campo '{k}' ausente em config.json.")
+    if not cfg.get("chave_aasp"):
+        sys.exit("❌ Chave AASP não configurada. Acesse Configurações → AASP.")
     return cfg
 
 # ─── Serviços de IA — Seletores e URLs ───────────────────────────────────────
@@ -272,14 +316,6 @@ AI_SERVICES = {
 def _browser_args():
     return ["--no-sandbox", "--disable-blink-features=AutomationControlled"]
 
-async def aasp_ctx(pw):
-    return await pw.chromium.launch_persistent_context(
-        str(SESSIONS_DIR / "aasp"),
-        headless=False,
-        viewport={"width": 1280, "height": 900},
-        args=_browser_args(),
-    )
-
 async def ai_ctx(pw, service: str):
     return await pw.chromium.launch_persistent_context(
         str(SESSIONS_DIR / service),
@@ -287,176 +323,6 @@ async def ai_ctx(pw, service: str):
         viewport={"width": 1280, "height": 1000},
         args=_browser_args(),
     )
-
-# ─── AASP: Login ─────────────────────────────────────────────────────────────
-AASP = "https://aaspgerenciador.aasp.org.br"
-
-async def aasp_login(page: Page, cpf: str, senha: str) -> None:
-    log.info("Fazendo login no portal AASP...")
-    await page.goto(f"{AASP}/login", wait_until="domcontentloaded", timeout=30_000)
-
-    try:
-        await page.wait_for_selector("input[type='text']", timeout=15_000)
-    except Exception:
-        await page.screenshot(path=str(BASE_DIR / "debug_login.png"), full_page=True)
-        raise RuntimeError("Página de login não carregou.")
-
-    await asyncio.sleep(1)
-    cpf_clean = re.sub(r"\D", "", cpf)
-
-    await page.evaluate(f"""() => {{
-        const cpfEl = document.querySelector('#mat-input-0') ||
-                      document.querySelector('input[type="text"]');
-        if (cpfEl) {{
-            cpfEl.focus();
-            cpfEl.value = '{cpf_clean}';
-            cpfEl.dispatchEvent(new Event('input', {{ bubbles: true }}));
-            cpfEl.dispatchEvent(new Event('change', {{ bubbles: true }}));
-        }}
-        const pwdEl = document.querySelector('#mat-input-1') ||
-                      document.querySelector('input[type="password"]');
-        if (pwdEl) {{
-            pwdEl.focus();
-            pwdEl.value = '{senha}';
-            pwdEl.dispatchEvent(new Event('input', {{ bubbles: true }}));
-            pwdEl.dispatchEvent(new Event('change', {{ bubbles: true }}));
-        }}
-    }}""")
-    log.info("CPF e senha preenchidos.")
-    await asyncio.sleep(0.5)
-    senha_field = page.locator("#mat-input-1, input[type='password']").first
-    await asyncio.sleep(0.3)
-
-    clicked = False
-    for sel in ['button[type="submit"]', 'button:has-text("ACESSAR")',
-                'button:has-text("Acessar")', 'button:has-text("Entrar")', 'button']:
-        try:
-            el = page.locator(sel).first
-            if await el.count() and await el.is_visible():
-                await el.click()
-                clicked = True
-                break
-        except Exception:
-            continue
-
-    if not clicked:
-        await senha_field.press("Enter")
-
-    await page.wait_for_load_state("networkidle", timeout=25_000)
-    await asyncio.sleep(2)
-    await page.goto(f"{AASP}/intimacoes", wait_until="load", timeout=30_000)
-    await asyncio.sleep(3)
-
-    if "/login" in page.url:
-        await page.screenshot(path=str(BASE_DIR / "debug_login_falhou.png"), full_page=True)
-        raise RuntimeError("Login AASP falhou. Verifique CPF/senha em Configurações.")
-
-    log.info("Login AASP bem-sucedido.")
-
-# ─── AASP: Coleta de publicações ─────────────────────────────────────────────
-async def scrape(page: Page, today: date) -> List[Dict]:
-    log.info("Acessando página de intimações...")
-    await page.goto(f"{AASP}/intimacoes", wait_until="domcontentloaded", timeout=60_000)
-    # Aguarda Angular renderizar os componentes dinâmicos
-    try:
-        await page.wait_for_load_state("networkidle", timeout=20_000)
-    except Exception:
-        pass
-    await asyncio.sleep(6)
-    await page.screenshot(path=str(BASE_DIR / "debug_intimacoes.png"), full_page=True)
-
-    items = await page.evaluate("""() => {
-        const result = [];
-
-        // ── 1. Seletores Angular Material e genéricos ──────────────────────────
-        const selectors = [
-            // Angular Material (portal AASP usa Angular)
-            'mat-expansion-panel', '.mat-expansion-panel',
-            'mat-list-item',       '.mat-list-item',
-            'mat-card',            '.mat-card',
-            'cdk-accordion-item',
-            // Classes específicas AASP
-            '.intimacao', '.publicacao',
-            '[class*="intimac"]', '[class*="publicac"]',
-            '[class*="publication"]', '[class*="intimation"]',
-            // Containers genéricos com conteúdo substancial
-            'tbody tr', '[role="listitem"]', '[role="row"]',
-            '[class*="panel"]', '[class*="card"]', '[class*="accordion"]',
-            '[class*="item-"]', '[class*="-item"]',
-        ];
-        for (const sel of selectors) {
-            const els = document.querySelectorAll(sel);
-            if (els.length === 0) continue;
-            const candidates = [];
-            els.forEach((el, i) => {
-                const text = (el.innerText || '').trim();
-                // Exige texto substancial e que não seja apenas UI chrome
-                if (text.length > 80) {
-                    candidates.push({
-                        idx: i, text: text,
-                        dataId: el.getAttribute('data-id') ||
-                                el.getAttribute('data-key') ||
-                                el.getAttribute('id') || null
-                    });
-                }
-            });
-            // Evita selectors que peguem o container inteiro da página (apenas 1 item gigante)
-            if (candidates.length > 0 && !(candidates.length === 1 && candidates[0].text.length > 5000)) {
-                result.push(...candidates);
-                break;
-            }
-        }
-        if (result.length > 0) return result;
-
-        // ── 2. Fallback: retorna o corpo completo para Python dividir por regex ─
-        const body = (document.body.innerText || '').trim();
-        if (body) result.push({ idx: 0, text: body, dataId: null });
-        return result;
-    }""")
-
-    # Se o JS retornou apenas 1 item sem dataId, é o fallback de corpo completo.
-    # Tenta dividir em publicações individuais usando padrões do DJE/AASP.
-    if len(items) == 1 and not items[0].get("dataId"):
-        body_text = items[0].get("text", "")
-        split_patterns = [
-            r'\n(?=SECRETARIA )',
-            r'\n(?=TRIBUNAL )',
-            r'\n(?=VARA )',
-            r'\n(?=COMARCA )',
-            r'\n(?=\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4})',  # número CNJ
-        ]
-        for pat in split_patterns:
-            parts = [p.strip() for p in re.split(pat, body_text) if len(p.strip()) > 100]
-            if len(parts) > 1:
-                log.info(f"Corpo dividido em {len(parts)} publicações por padrão '{pat}'.")
-                items = [{"idx": i, "text": p, "dataId": None} for i, p in enumerate(parts)]
-                break
-        else:
-            # Último recurso: corpo inteiro como um item
-            scr = BASE_DIR / f"debug_scrape_{today.isoformat()}.png"
-            try:
-                await page.screenshot(path=str(scr), full_page=True)
-                log.warning(f"Scraper usou fallback (corpo completo). Screenshot salvo: {scr.name}")
-            except Exception:
-                pass
-
-    today_str = today.strftime("%d/%m/%Y")
-    pubs = []
-
-    for item in items:
-        text = (item.get("text") or "").strip()
-        if not text:
-            continue
-        if today_str in text or len(items) <= 3:
-            pid = item.get("dataId") or pub_id(text)
-            pubs.append({"id": pid, "text": text})
-
-    if not pubs and items:
-        pubs = [{"id": item.get("dataId") or pub_id(item["text"]), "text": item["text"]}
-                for item in items if item.get("text")]
-
-    log.info(f"Publicações coletadas: {len(pubs)}")
-    return pubs
 
 # ─── Prompts por serviço ──────────────────────────────────────────────────────
 
@@ -1511,29 +1377,6 @@ def notify(title: str, msg: str) -> None:
     except Exception:
         pass
 
-# ─── Setup: sessões iniciais ──────────────────────────────────────────────────
-async def init_aasp(cfg: Dict) -> None:
-    print("\n=== Setup: Sessão AASP ===")
-    async with async_playwright() as pw:
-        ctx = await aasp_ctx(pw)
-        page = await ctx.new_page()
-        try:
-            await aasp_login(page, cfg["cpf"], cfg["senha"])
-            print("✅ Login AASP OK.")
-            await asyncio.sleep(3)
-        except Exception as e:
-            print(f"⚠ Login automático falhou: {e}")
-            print("Faça o login manualmente na janela do browser. Aguardando até 3 minutos...")
-            for _ in range(36):
-                await asyncio.sleep(5)
-                if "/login" not in page.url:
-                    print("✅ Login detectado!")
-                    break
-            else:
-                print("⚠ Tempo esgotado.")
-        await ctx.close()
-    print("✅ Sessão AASP configurada.")
-
 def _is_truly_logged_in(cookies: list, service: str, url: str) -> bool:
     """Verifica se o login foi realmente concluído, por serviço."""
     cookie_names = {c["name"] for c in cookies}
@@ -1613,28 +1456,16 @@ async def run(run_type: str, service: str = "claude") -> None:
     pub_date   = next_biz(today)
     ai_label   = AI_SERVICES[service]["label"]
 
-    log.info(f"=== AASP Monitor [{run_type.upper()}] {today.isoformat()} — IA: {ai_label} ===")
+    log.info(f"=== AASP Monitor {today.isoformat()} — IA: {ai_label} ===")
     cfg = load_config()
 
-    # ── 1. Coletar publicações ─────────────────────────────────────────────────
-    async with async_playwright() as pw:
-        ctx = await aasp_ctx(pw)
-        page = await ctx.new_page()
-        try:
-            await page.goto(f"{AASP}/intimacoes", wait_until="domcontentloaded", timeout=20_000)
-            await page.wait_for_load_state("networkidle", timeout=15_000)
-            if "/login" in page.url:
-                log.info("Sessão AASP expirada — refazendo login...")
-                await aasp_login(page, cfg["cpf"], cfg["senha"])
-                await page.goto(f"{AASP}/intimacoes", wait_until="domcontentloaded", timeout=20_000)
-            all_pubs = await scrape(page, today)
-        finally:
-            await ctx.close()
-
-    # ── 2. Publicações a analisar ─────────────────────────────────────────────
-    # Manhã e tarde processam todas as publicações do dia.
-    # O relatório da tarde é consolidado (inclui manhã + novas do dia).
-    pubs = all_pubs
+    # ── 1. Coletar publicações via API AASP ───────────────────────────────────
+    try:
+        pubs = fetch_publications(cfg["chave_aasp"], today)
+    except Exception as e:
+        log.error(f"Falha na API AASP: {e}")
+        notify("AASP Monitor ❌", f"Erro ao consultar API AASP: {e}")
+        sys.exit(1)
 
     if not pubs:
         log.info("Nenhuma publicação nova.")
@@ -1755,9 +1586,7 @@ if __name__ == "__main__":
 
     cmd = args[0]
 
-    if cmd == "--init-aasp":
-        asyncio.run(init_aasp(load_config()))
-    elif cmd == "--init-claude":
+    if cmd == "--init-claude":
         asyncio.run(init_ai_service("claude"))
     elif cmd == "--init-chatgpt":
         asyncio.run(init_ai_service("chatgpt"))

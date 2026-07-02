@@ -1734,12 +1734,40 @@ async def run(run_type: str, service: str = "claude") -> None:
                     except Exception:
                         continue
                 if input_el:
+                    # Conta mensagens existentes antes de enviar PROMPT_JSON
+                    msg_count_before = 0
+                    try:
+                        msg_count_before = await page.evaluate(f"""() => {{
+                            const sels = {json.dumps(svc["response"])};
+                            for (const sel of sels) {{
+                                const els = document.querySelectorAll(sel);
+                                if (els.length > 0) return els.length;
+                            }}
+                            return 0;
+                        }}""")
+                    except Exception:
+                        pass
+
                     await _send_text_message(page, service, input_el, PROMPT_JSON)
                     log.info(f"[{ai_label}] Aguardando JSON (máx. 3 min)...")
                     await asyncio.sleep(6)
                     json_text = ""
                     for _ in range(45):  # 45 x 4s = 3 min
                         await asyncio.sleep(4)
+                        # Verifica se uma nova mensagem apareceu
+                        try:
+                            msg_count_now = await page.evaluate(f"""() => {{
+                                const sels = {json.dumps(svc["response"])};
+                                for (const sel of sels) {{
+                                    const els = document.querySelectorAll(sel);
+                                    if (els.length > 0) return els.length;
+                                }}
+                                return 0;
+                            }}""")
+                        except Exception:
+                            msg_count_now = msg_count_before
+                        if msg_count_now <= msg_count_before:
+                            continue  # Nova mensagem ainda não apareceu
                         still_streaming = any([
                             await page.locator(sel).first.is_visible()
                             for sel in svc["stop"]

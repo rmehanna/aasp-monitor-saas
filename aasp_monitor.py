@@ -1467,11 +1467,32 @@ async def run(run_type: str, service: str = "claude") -> None:
         notify("AASP Monitor ❌", f"Erro ao consultar API AASP: {e}")
         sys.exit(1)
 
+    print(f"PUBS_TOTAL:{len(pubs)}")
+
     if not pubs:
         log.info("Nenhuma publicação nova.")
         generate_docx([], "Nenhuma publicação nova encontrada neste período.", run_type, today, service)
         notify("AASP Monitor", f"Sem publicações novas — {run_type}")
         return
+
+    # Salva IDs das publicações desta execução (usado pelo modo complement)
+    already = load_processed(today)
+    save_processed(today, already | {p["id"] for p in pubs})
+
+    if run_type == "complement":
+        if not already:
+            log.info("Nenhuma execução anterior registrada hoje — enviando todas as publicações.")
+        else:
+            new_pubs = [p for p in pubs if p["id"] not in already]
+            log.info(f"Publicações já analisadas hoje: {len(already)} IDs | Novas: {len(new_pubs)}")
+            if not new_pubs:
+                log.info("Nenhuma publicação nova desde o último relatório.")
+                notify("AASP Monitor", "Nenhuma publicação nova desde o último relatório.")
+                print("PUBS_TOTAL:0")
+                return
+            pubs = new_pubs
+            print(f"PUBS_TOTAL:{len(pubs)}")
+            log.info(f"Análise complementar: {len(pubs)} publicação(ões) nova(s).")
 
     # ── 3. Enviar para IA ─────────────────────────────────────────────────────
     txt_path = save_pubs_txt(pubs, avail_date, pub_date, run_type)
@@ -1596,7 +1617,7 @@ if __name__ == "__main__":
         asyncio.run(init_ai_service("deepseek"))
     elif cmd == "--catchup":
         asyncio.run(catchup())
-    elif cmd in ("morning", "afternoon"):
+    elif cmd in ("morning", "afternoon", "complement"):
         # --ai <service> como segundo argumento
         service = "claude"
         if len(args) >= 3 and args[1] == "--ai":

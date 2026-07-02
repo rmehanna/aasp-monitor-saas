@@ -72,7 +72,7 @@ def is_installed() -> bool:
 
 def is_configured() -> bool:
     cfg = load_config()
-    return bool(cfg.get("cpf") and cfg.get("senha"))
+    return bool(cfg.get("chave_aasp"))
 
 
 def session_exists(service: str) -> bool:
@@ -213,12 +213,30 @@ class AASPApp(tk.Tk):
         btn_frame = tk.Frame(card, bg=CARD)
         btn_frame.pack(fill="x", padx=16, pady=12)
 
+        row_run = tk.Frame(btn_frame, bg=CARD)
+        row_run.pack(fill="x")
+
         self._btn_run = self._big_button(
-            btn_frame, "▶  Executar Análise",
+            row_run, "▶  Executar Análise",
             "Coleta e analisa todas as publicações do dia",
             ACCENT, lambda: self._run("morning")
         )
-        self._btn_run.pack(fill="x")
+        self._btn_run.pack(side="left", fill="x", expand=True)
+
+        self._lbl_total = tk.Label(
+            row_run, text="", font=FONT_BOLD,
+            fg=SUCCESS, bg=CARD, padx=12
+        )
+        self._lbl_total.pack(side="left")
+
+        tk.Frame(btn_frame, bg=CARD, height=8).pack()
+
+        self._btn_complement = self._big_button(
+            btn_frame, "＋  Análise Complementar",
+            "Envia à IA apenas as publicações não incluídas no relatório anterior",
+            BTN, lambda: self._run("complement")
+        )
+        self._btn_complement.pack(fill="x")
 
         # Agendamento
         sched_card = _card_inner(None, "AGENDAMENTO AUTOMÁTICO")
@@ -602,7 +620,7 @@ class AASPApp(tk.Tk):
             messagebox.showerror("Não instalado", "Instale as dependências primeiro.")
             return
         if not is_configured():
-            messagebox.showerror("Não configurado", "Configure CPF e senha primeiro.")
+            messagebox.showerror("Não configurado", "Configure a chave AASP primeiro.")
             return
 
         service = self._ai_var.get()
@@ -620,8 +638,9 @@ class AASPApp(tk.Tk):
             self._ai_var.set(fallback)
 
         ai_label = next((l for k, l, _ in AI_SERVICES if k == service), service)
+        mode_label = "Análise Complementar" if mode == "complement" else "Análise"
         self._set_status(f"Rodando — {ai_label}...", WARNING, "●")
-        self._log(f"\n▶  Iniciando análise via {ai_label}\n{'─'*50}\n")
+        self._log(f"\n▶  Iniciando {mode_label} via {ai_label}\n{'─'*50}\n")
 
         def worker():
             try:
@@ -633,7 +652,15 @@ class AASPApp(tk.Tk):
                 )
                 self._running_proc = proc
                 for line in proc.stdout:
-                    self._log(line)
+                    if line.startswith("PUBS_TOTAL:"):
+                        try:
+                            n = int(line.strip().split(":", 1)[1])
+                            label = f"{n} pub." if n != 1 else "1 pub."
+                            self.after(0, lambda t=label: self._lbl_total.config(text=t))
+                        except ValueError:
+                            pass
+                    else:
+                        self._log(line)
                 proc.wait()
                 ok = proc.returncode == 0
                 self.after(0, lambda: self._run_done(ok))

@@ -547,6 +547,64 @@ def _resp_js_for(service: str, prompt_start: str) -> str:
     return best;
 }}"""
 
+
+def _resp_js_last(service: str) -> str:
+    """Retorna a última mensagem do assistente (não a mais longa) — para o JSON."""
+    svc = AI_SERVICES[service]
+    specific_sels = json.dumps(svc["response"])
+    return f"""() => {{
+    const specific = {specific_sels};
+    for (const sel of specific) {{
+        const els = document.querySelectorAll(sel);
+        if (els.length > 0) {{
+            const texts = Array.from(els)
+                .map(e => (e.innerText || '').trim())
+                .filter(t => t.length > 30);
+            if (texts.length > 0) return texts[texts.length - 1];
+        }}
+    }}
+    return '';
+}}"""
+
+
+async def _send_and_receive_last(page: Page, service: str, text: str) -> str:
+    """Envia mensagem e captura a última resposta do assistente (para JSON)."""
+    svc = AI_SERVICES[service]
+    input_el = None
+    for sel in svc["input"]:
+        try:
+            el = page.locator(sel).first
+            if await el.count():
+                input_el = el
+                break
+        except Exception:
+            continue
+    if not input_el:
+        return ""
+    await _send_text_message(page, service, input_el, text)
+    await asyncio.sleep(6)
+    js = _resp_js_last(service)
+    for _ in range(60):  # até 4 min
+        await asyncio.sleep(4)
+        still_streaming = False
+        for stop_sel in svc["stop"]:
+            try:
+                btn = page.locator(stop_sel).first
+                if await btn.count() and await btn.is_visible():
+                    still_streaming = True
+                    break
+            except Exception:
+                pass
+        if not still_streaming:
+            try:
+                result = await page.evaluate(js)
+                if result and len(result) > 30:
+                    return result
+            except Exception:
+                pass
+    return ""
+
+
 async def ai_is_logged_in(page: Page, service: str) -> bool:
     svc = AI_SERVICES[service]
     await page.goto(svc["url"], wait_until="domcontentloaded", timeout=30_000)
@@ -1506,7 +1564,7 @@ def _sb_request(method: str, url: str, key: str,
         data = json.dumps(body).encode()
         headers["Prefer"] = "return=representation"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=30, context=_ssl_ctx()) as r:
         return json.loads(r.read()) if r.length != 0 else {}
 
 
@@ -1665,7 +1723,7 @@ async def run(run_type: str, service: str = "claude") -> None:
             # Segunda mensagem → JSON estruturado para envio ao Supabase
             if response:
                 log.info(f"[{ai_label}] Solicitando estruturação em JSON...")
-                json_text = await ai_send_and_receive(page, service, PROMPT_JSON)
+                json_text = await _send_and_receive_last(page, service, PROMPT_JSON)
                 structured = parse_json_response(json_text)
                 log.info(f"[{ai_label}] JSON extraído: "
                          f"{len(structured.get('publicacoes', []))} publicação(ões).")

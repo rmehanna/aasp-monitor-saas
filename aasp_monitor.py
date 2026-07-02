@@ -1723,8 +1723,49 @@ async def run(run_type: str, service: str = "claude") -> None:
             # Segunda mensagem → JSON estruturado para envio ao Supabase
             if response:
                 log.info(f"[{ai_label}] Solicitando estruturação em JSON...")
-                json_text = await _send_and_receive_last(page, service, PROMPT_JSON)
-                structured = parse_json_response(json_text)
+                svc       = AI_SERVICES[service]
+                input_el  = None
+                for sel in svc["input"]:
+                    try:
+                        el = page.locator(sel).first
+                        if await el.count():
+                            input_el = el
+                            break
+                    except Exception:
+                        continue
+                if input_el:
+                    await _send_text_message(page, service, input_el, PROMPT_JSON)
+                    log.info(f"[{ai_label}] Aguardando JSON (máx. 3 min)...")
+                    await asyncio.sleep(6)
+                    json_text = ""
+                    for _ in range(45):  # 45 x 4s = 3 min
+                        await asyncio.sleep(4)
+                        still_streaming = any([
+                            await page.locator(sel).first.is_visible()
+                            for sel in svc["stop"]
+                            if await page.locator(sel).first.count()
+                        ] or [False])
+                        if not still_streaming:
+                            try:
+                                result = await page.evaluate(f"""() => {{
+                                    const sels = {json.dumps(svc["response"])};
+                                    for (const sel of sels) {{
+                                        const els = document.querySelectorAll(sel);
+                                        if (els.length > 0) {{
+                                            const texts = Array.from(els)
+                                                .map(e => (e.innerText || '').trim())
+                                                .filter(t => t.length > 30);
+                                            if (texts.length > 0) return texts[texts.length - 1];
+                                        }}
+                                    }}
+                                    return '';
+                                }}""")
+                                if result and len(result) > 30:
+                                    json_text = result
+                                    break
+                            except Exception:
+                                pass
+                    structured = parse_json_response(json_text)
                 log.info(f"[{ai_label}] JSON extraído: "
                          f"{len(structured.get('publicacoes', []))} publicação(ões).")
         finally:

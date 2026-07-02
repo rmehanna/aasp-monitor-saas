@@ -213,26 +213,21 @@ class AASPApp(tk.Tk):
         btn_frame = tk.Frame(card, bg=CARD)
         btn_frame.pack(fill="x", padx=16, pady=12)
 
-        row_run = tk.Frame(btn_frame, bg=CARD)
-        row_run.pack(fill="x")
-
         self._btn_run = self._big_button(
-            row_run, "▶  Executar Análise",
+            btn_frame, "▶  Executar Análise",
             "Coleta e analisa todas as publicações do dia",
             ACCENT, lambda: self._run("morning")
         )
-        self._btn_run.pack(side="left", fill="x", expand=True)
+        self._btn_run.pack(fill="x")
 
         self._lbl_total = tk.Label(
-            row_run, text="", font=FONT_BOLD,
-            fg=SUCCESS, bg=CARD, padx=12
+            btn_frame, text="", font=FONT_SMALL,
+            fg=SUCCESS, bg=CARD, anchor="e"
         )
-        self._lbl_total.pack(side="left")
-
-        tk.Frame(btn_frame, bg=CARD, height=8).pack()
+        self._lbl_total.pack(fill="x", pady=(2, 4))
 
         self._btn_complement = self._big_button(
-            btn_frame, "＋  Análise Complementar",
+            btn_frame, "▶  Análise Complementar",
             "Envia à IA apenas as publicações não incluídas no relatório anterior",
             BTN, lambda: self._run("complement")
         )

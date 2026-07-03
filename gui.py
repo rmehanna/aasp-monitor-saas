@@ -128,10 +128,12 @@ class AASPApp(tk.Tk):
 
         self._tab_main   = self._build_tab_main(nb)
         self._tab_config = self._build_tab_config(nb)
+        self._tab_prompt = self._build_tab_prompt(nb)
         self._tab_log    = self._build_tab_log(nb)
 
         nb.add(self._tab_main,   text="  Execução  ")
         nb.add(self._tab_config, text="  Configurações  ")
+        nb.add(self._tab_prompt, text="  Prompt  ")
         nb.add(self._tab_log,    text="  Log  ")
 
         # Scroll global: roda do mouse rola o canvas da aba ativa
@@ -486,6 +488,129 @@ class AASPApp(tk.Tk):
                            btn_bg, btn_hov).pack(side="right")
 
     # ── Aba Log ───────────────────────────────────────────────────────────────
+    def _build_tab_prompt(self, nb):
+        tab = tk.Frame(nb, bg=BG)
+
+        header = tk.Frame(tab, bg=BG)
+        header.pack(fill="x", padx=20, pady=(14, 6))
+        tk.Label(header, text="Configuração do Prompt",
+                 font=FONT_BOLD, fg=TEXT_MUTED, bg=BG).pack(side="left")
+        self._make_btn(header, "💾  Salvar Prompt", self._save_prompt,
+                       BTN, BTN_HOVER).pack(side="right")
+
+        body = tk.Frame(tab, bg=BG)
+        body.pack(fill="both", expand=True, padx=20, pady=(0, 16))
+
+        # ── Clientes ──────────────────────────────────────────────────────────
+        tk.Label(body, text="Clientes de Rogério",
+                 font=FONT_BOLD, fg=TEXT, bg=BG).pack(anchor="w", pady=(0, 4))
+        tk.Label(body,
+                 text="Liste um cliente por linha. O app injeta esta lista no prompt automaticamente.",
+                 font=FONT_SMALL, fg=TEXT_MUTED, bg=BG).pack(anchor="w", pady=(0, 6))
+
+        clients_frame = tk.Frame(body, bg=CARD, bd=0)
+        clients_frame.pack(fill="x", pady=(0, 14))
+        self._txt_clients = tk.Text(clients_frame, font=FONT_MAIN, bg="#3A2020",
+                                    fg=TEXT, insertbackground=TEXT,
+                                    relief="flat", bd=8, height=6, wrap="word")
+        sb_c = ttk.Scrollbar(clients_frame, command=self._txt_clients.yview)
+        self._txt_clients.configure(yscrollcommand=sb_c.set)
+        sb_c.pack(side="right", fill="y")
+        self._txt_clients.pack(fill="x")
+
+        # ── Separador ─────────────────────────────────────────────────────────
+        tk.Frame(body, bg=ACCENT, height=1).pack(fill="x", pady=(0, 14))
+
+        # ── Prompt principal ──────────────────────────────────────────────────
+        row_prompt_hdr = tk.Frame(body, bg=BG)
+        row_prompt_hdr.pack(fill="x", pady=(0, 4))
+        tk.Label(row_prompt_hdr, text="Prompt de Análise",
+                 font=FONT_BOLD, fg=TEXT, bg=BG).pack(side="left")
+        self._make_btn(row_prompt_hdr, "↺  Restaurar padrão", self._restore_prompt,
+                       "#444444", "#555555").pack(side="right")
+
+        tk.Label(body,
+                 text="Instruções enviadas à IA. Edite com cuidado — "
+                      "o bloco de clientes acima é injetado automaticamente ao final.",
+                 font=FONT_SMALL, fg=TEXT_MUTED, bg=BG, wraplength=520,
+                 justify="left").pack(anchor="w", pady=(0, 6))
+
+        prompt_frame = tk.Frame(body, bg=CARD, bd=0)
+        prompt_frame.pack(fill="both", expand=True)
+        self._txt_prompt = tk.Text(prompt_frame, font=FONT_MONO, bg="#0D0D0D",
+                                   fg="#E8E8E8", insertbackground=TEXT,
+                                   relief="flat", bd=8, wrap="word")
+        sb_p = ttk.Scrollbar(prompt_frame, command=self._txt_prompt.yview)
+        self._txt_prompt.configure(yscrollcommand=sb_p.set)
+        sb_p.pack(side="right", fill="y")
+        self._txt_prompt.pack(fill="both", expand=True)
+
+        self._prompt_canvas = None  # não usa canvas/scroll global nesta aba
+        self._load_prompt_fields()
+        return tab
+
+    def _load_prompt_fields(self):
+        """Preenche os campos com valores do config (ou padrão do código)."""
+        cfg = load_config()
+
+        # Clientes
+        self._txt_clients.delete("1.0", "end")
+        clients = cfg.get("prompt_clientes", "")
+        if not clients:
+            clients = (
+                "INSTITUTO DE PREVIDÊNCIA DOS SERVIDORES MUNICIPAIS DE SÃO VICENTE\n"
+                "SUPERINTENDENTE DO INSTITUTO DE PREVIDÊNCIA DOS SERVIDORES MUNICIPAIS DE SÃO VICENTE\n"
+                "ANDRÉ NOGUEIRA GOMES\n"
+                "RICARDO MEHANNA KHAMIS"
+            )
+        self._txt_clients.insert("1.0", clients)
+
+        # Prompt (usa o campo claude como base visível)
+        self._txt_prompt.delete("1.0", "end")
+        prompt = cfg.get("prompt_claude", "")
+        if not prompt:
+            prompt = (
+                "Estou anexando um arquivo .txt com as publicações expedidas em nome de Rogério, "
+                "obtidas no site da AASP. Monte um arquivo em word (arquivo .docx) no qual constem "
+                "todas as publicações. Não gere documentos em outros formatos (.html, .txt etc.). "
+                "\n\nLAYOUT OBRIGATÓRIO DO ARQUIVO:\n"
+                "• Fonte: Tahoma, tamanho 11pt, espaçamento entre linhas 1,5.\n"
+                "• Margens: 2,54 cm em todos os lados.\n"
+                "• Cabeçalho do documento: texto 'PUBLICAÇÕES AASP' em Tahoma Bold 14pt, cor azul (#2E74B5).\n"
+                "• Linha de data logo abaixo do cabeçalho: Tahoma 9pt, cor cinza (#595959), "
+                "com a data de disponibilização e data de publicação.\n"
+                "• Cada publicação começa com 'PUBLICAÇÃO N' (onde N é o número) em 13pt, cor preta.\n"
+                "• Dentro de cada publicação, use EXATAMENTE estes quatro cabeçalhos de seção "
+                "em Tahoma 11pt, cor azul (#2E74B5):\n"
+                "  – Dados do Processo\n"
+                "  – Resumo da Decisão\n"
+                "  – Cliente de Rogério\n"
+                "  – Providências e Prazos\n"
+                "• Texto das seções: Tahoma 11pt, cor preta.\n"
+                "• Rodapé do documento: 'Documento gerado automaticamente...' em Tahoma 8pt, cor cinza claro (#A0A0A0).\n"
+                "• NÃO use destaque em amarelo em nenhum trecho.\n"
+                "• NÃO use negrito em excesso — apenas nos cabeçalhos de seção.\n\n"
+                "Analise o conteúdo de cada publicação e indique se há alguma providência a ser tomada. "
+                "Indique os prazos (em dias úteis), o prazo administrativo (2 dias úteis antes do fatal) "
+                "e o prazo fatal. Se não houver providências, informe. "
+                "Caso não saiba alguma informação, não invente."
+            )
+        self._txt_prompt.insert("1.0", prompt)
+
+    def _save_prompt(self):
+        clients = self._txt_clients.get("1.0", "end").strip()
+        prompt  = self._txt_prompt.get("1.0", "end").strip()
+        save_config_fields(prompt_clientes=clients, prompt_claude=prompt)
+        messagebox.showinfo("Salvo", "Prompt e lista de clientes salvos com sucesso.")
+
+    def _restore_prompt(self):
+        if not messagebox.askyesno("Restaurar padrão",
+                                   "Isso apagará o prompt customizado e voltará ao texto original do código.\n\nContinuar?"):
+            return
+        save_config_fields(prompt_clientes="", prompt_claude="")
+        self._load_prompt_fields()
+        messagebox.showinfo("Restaurado", "Prompt restaurado para o padrão.")
+
     def _build_tab_log(self, nb):
         tab = tk.Frame(nb, bg=BG)
 

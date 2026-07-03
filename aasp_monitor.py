@@ -447,13 +447,44 @@ def parse_json_response(text: str) -> dict:
         return {"publicacoes": []}
 
 
+def _build_prompt(base_claude: bool) -> str:
+    """Monta o prompt final combinando o texto base (padrão ou customizado do config)
+    com a lista de clientes (padrão ou customizada do config)."""
+    cfg = load_config()
+
+    # ── Texto base do prompt ──────────────────────────────────────────────────
+    custom_prompt = (cfg.get("prompt_claude") if base_claude else cfg.get("prompt_text", "")).strip()
+    if custom_prompt:
+        base = custom_prompt
+    else:
+        base = _PROMPT_CLAUDE if base_claude else _PROMPT_TEXT
+
+    # ── Lista de clientes ─────────────────────────────────────────────────────
+    custom_clients = cfg.get("prompt_clientes", "").strip()
+    if custom_clients:
+        # Substitui o bloco de clientes padrão pelo customizado
+        base = re.sub(
+            r"Clientes habituais de Rogério[^\\]*?Busque identificar[^\\]*?\\\s*",
+            "",
+            base,
+            flags=re.DOTALL,
+        )
+        base = base.rstrip() + (
+            f"\nClientes habituais de Rogério (não exclusivos): {custom_clients} "
+            "Busque identificar o cliente representado por Rogério quando possível; "
+            "se não conseguir, não invente."
+        )
+
+    return base
+
+
 def get_prompt(service: str, txt_path: Optional[Path] = None) -> str:
     """Para Claude: retorna o prompt de artefato (arquivo será anexado separadamente).
     Para demais serviços: embute o conteúdo do .txt diretamente no prompt,
     evitando upload de arquivo (que pode falhar por limite de plano)."""
     if service == "claude":
-        return _PROMPT_CLAUDE
-    base = _PROMPT_TEXT
+        return _build_prompt(base_claude=True)
+    base = _build_prompt(base_claude=False)
     if txt_path and txt_path.exists():
         content = txt_path.read_text(encoding="utf-8")
         return base + f"\n\nSEGUE O CONTEÚDO DAS PUBLICAÇÕES:\n\n{content}"

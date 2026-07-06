@@ -235,6 +235,31 @@ class AASPApp(tk.Tk):
         )
         self._btn_complement.pack(fill="x")
 
+        # Data da verificação
+        date_row = tk.Frame(btn_frame, bg=CARD)
+        date_row.pack(fill="x", pady=(10, 0))
+
+        self._var_retro = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            date_row, text="Data específica:", variable=self._var_retro,
+            command=self._toggle_date, font=FONT_SMALL,
+            fg=TEXT, bg=CARD, activebackground=CARD, selectcolor="#1A1A1A"
+        ).pack(side="left")
+
+        self._lbl_hoje = tk.Label(
+            date_row, text="Hoje", font=FONT_SMALL, fg=TEXT_MUTED, bg=CARD, padx=6
+        )
+        self._lbl_hoje.pack(side="left")
+
+        self._ent_date = tk.Entry(
+            date_row, font=FONT_MAIN, width=11,
+            bg="#2A2A2A", fg=TEXT, insertbackground=TEXT,
+            relief="flat", highlightthickness=1,
+            highlightcolor=ACCENT, highlightbackground="#444",
+            justify="center"
+        )
+        # começa escondido; _toggle_date decide o que mostrar
+
         # Agendamento
         sched_card = _card_inner(None, "AGENDAMENTO AUTOMÁTICO")
         sched_inner = tk.Frame(sched_card, bg=CARD)
@@ -732,6 +757,31 @@ class AASPApp(tk.Tk):
                            lambda p=r: subprocess.run(["open", str(p)]),
                            BTN, BTN_HOVER).pack(side="right")
 
+    def _toggle_date(self):
+        if self._var_retro.get():
+            self._lbl_hoje.pack_forget()
+            self._ent_date.pack(side="left", padx=(4, 0))
+            self._ent_date.delete(0, "end")
+            from datetime import date as _date
+            self._ent_date.insert(0, _date.today().strftime("%d/%m/%Y"))
+        else:
+            self._ent_date.pack_forget()
+            self._lbl_hoje.pack(side="left")
+
+    def _get_date_arg(self):
+        """Retorna ['--date', 'YYYY-MM-DD'] se data específica estiver ativa, senão []."""
+        if not self._var_retro.get():
+            return []
+        raw = self._ent_date.get().strip()
+        try:
+            from datetime import datetime as _dt
+            d = _dt.strptime(raw, "%d/%m/%Y").date()
+            return ["--date", d.isoformat()]
+        except ValueError:
+            messagebox.showerror("Data inválida",
+                                 f"'{raw}' não é uma data válida.\nUse o formato DD/MM/AAAA.")
+            return None  # sinaliza erro
+
     def _run(self, mode: str):
         if self._running_proc:
             messagebox.showwarning("Em execução", "O monitor já está rodando.")
@@ -741,6 +791,10 @@ class AASPApp(tk.Tk):
             return
         if not is_configured():
             messagebox.showerror("Não configurado", "Configure a chave AASP primeiro.")
+            return
+
+        date_arg = self._get_date_arg()
+        if date_arg is None:  # data inválida — erro já exibido
             return
 
         service = self._ai_var.get()
@@ -765,7 +819,7 @@ class AASPApp(tk.Tk):
         def worker():
             try:
                 proc = subprocess.Popen(
-                    [str(VENV_PY), str(MAIN_SCRIPT), mode, "--ai", service],
+                    [str(VENV_PY), str(MAIN_SCRIPT), mode, "--ai", service] + date_arg,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8",

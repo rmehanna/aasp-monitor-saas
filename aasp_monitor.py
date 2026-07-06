@@ -1686,7 +1686,8 @@ def send_to_supabase(cfg: dict, docx_path: Path, structured: dict,
 
 
 # ─── Execução principal ───────────────────────────────────────────────────────
-async def run(run_type: str, service: str = "claude") -> None:
+async def run(run_type: str, service: str = "claude",
+              target_date: Optional[date] = None) -> None:
     if service not in AI_SERVICES:
         log.error(f"Serviço de IA desconhecido: {service}. Use: {list(AI_SERVICES.keys())}")
         sys.exit(1)
@@ -1694,8 +1695,8 @@ async def run(run_type: str, service: str = "claude") -> None:
     cleanup_old_txts()  # remove .txt mais antigos que o prazo configurado
 
     today      = date.today()
-    avail_date = today
-    pub_date   = next_biz(today)
+    avail_date = target_date if target_date else today
+    pub_date   = next_biz(avail_date)
     ai_label   = AI_SERVICES[service]["label"]
 
     log.info(f"=== AASP Monitor {today.isoformat()} — IA: {ai_label} ===")
@@ -1830,7 +1831,7 @@ async def run(run_type: str, service: str = "claude") -> None:
                     json_text    = ""
                     last_seen    = ""
                     stable_ticks = 0
-                    for _ in range(60):  # 60 x 4s = 4 min
+                    for _ in range(75):  # 75 x 4s = 5 min
                         await asyncio.sleep(4)
                         if await _count_msgs() <= msg_count_before:
                             continue  # nova mensagem ainda não apareceu
@@ -1839,9 +1840,17 @@ async def run(run_type: str, service: str = "claude") -> None:
                             continue
                         if current == last_seen:
                             stable_ticks += 1
-                            if stable_ticks >= 2:  # estável por ≥8s → resposta completa
-                                json_text = current
-                                break
+                            if stable_ticks >= 3:  # estável por ≥12s → verifica se é JSON válido
+                                test = parse_json_response(current)
+                                if test.get("publicacoes"):
+                                    json_text = current
+                                    break
+                                else:
+                                    # Texto estável mas não é JSON válido — pode ser a análise
+                                    # capturada antes do JSON aparecer. Aguarda mais.
+                                    log.warning(f"[{ai_label}] Texto estável mas não é JSON válido — aguardando...")
+                                    stable_ticks = 0
+                                    last_seen = ""
                         else:
                             stable_ticks = 0
                             last_seen    = current
@@ -1954,21 +1963,35 @@ if __name__ == "__main__":
     elif cmd == "--catchup":
         asyncio.run(catchup())
     elif cmd in ("morning", "afternoon", "complement"):
-        # --ai <service> como segundo argumento
-        service = "claude"
-        if len(args) >= 3 and args[1] == "--ai":
-            service = args[2]
-        elif len(args) >= 2 and args[1].startswith("--ai="):
-            service = args[1].split("=", 1)[1]
+        service     = "claude"
+        target_date = None
+        remaining   = args[1:]
+        # --ai <service>
+        if "--ai" in remaining:
+            idx = remaining.index("--ai")
+            if idx + 1 < len(remaining):
+                service = remaining[idx + 1]
         else:
-            # Lê do config se não passado como argumento
-            try:
-                cfg_ai = load_config().get("ai_service", "claude")
-                if cfg_ai in AI_SERVICES:
-                    service = cfg_ai
-            except Exception:
-                pass
-        asyncio.run(run(cmd, service))
+            ai_eq = next((a for a in remaining if a.startswith("--ai=")), None)
+            if ai_eq:
+                service = ai_eq.split("=", 1)[1]
+            else:
+                try:
+                    cfg_ai = load_config().get("ai_service", "claude")
+                    if cfg_ai in AI_SERVICES:
+                        service = cfg_ai
+                except Exception:
+                    pass
+        # --date YYYY-MM-DD
+        if "--date" in remaining:
+            idx = remaining.index("--date")
+            if idx + 1 < len(remaining):
+                try:
+                    target_date = date.fromisoformat(remaining[idx + 1])
+                    log.info(f"Data retroativa solicitada: {target_date.isoformat()}")
+                except ValueError:
+                    log.warning(f"Data inválida ignorada: {remaining[idx + 1]}")
+        asyncio.run(run(cmd, service, target_date))
     else:
         print(f"Argumento inválido: {cmd}")
         sys.exit(1)

@@ -1704,7 +1704,7 @@ async def run(run_type: str, service: str = "claude",
 
     # ── 1. Coletar publicações via API AASP ───────────────────────────────────
     try:
-        pubs = fetch_publications(cfg["chave_aasp"], today)
+        pubs = fetch_publications(cfg["chave_aasp"], avail_date)
     except Exception as e:
         log.error(f"Falha na API AASP: {e}")
         notify("AASP Monitor ❌", f"Erro ao consultar API AASP: {e}")

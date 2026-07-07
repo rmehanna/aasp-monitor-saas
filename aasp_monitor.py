@@ -1714,17 +1714,19 @@ async def run(run_type: str, service: str = "claude",
 
     if not pubs:
         log.info("Nenhuma publicação nova.")
-        generate_docx([], "Nenhuma publicação nova encontrada neste período.", run_type, today, service)
+        generate_docx([], "Nenhuma publicação nova encontrada neste período.", run_type, avail_date, service)
         notify("AASP Monitor", f"Sem publicações novas — {run_type}")
         return
 
-    # Salva IDs das publicações desta execução (usado pelo modo complement)
-    already = load_processed(today)
-    save_processed(today, already | {p["id"] for p in pubs})
+    # Salva IDs das publicações desta execução (usado pelo modo complement).
+    # Usa avail_date (não today) para que análises retroativas tenham seu
+    # próprio registro separado do dia corrente.
+    already = load_processed(avail_date)
+    save_processed(avail_date, already | {p["id"] for p in pubs})
 
     if run_type == "complement":
         if not already:
-            log.info("Nenhuma execução anterior registrada hoje — enviando todas as publicações.")
+            log.info("Nenhuma execução anterior registrada para esta data — enviando todas as publicações.")
         else:
             new_pubs = [p for p in pubs if p["id"] not in already]
             log.info(f"Publicações já analisadas hoje: {len(already)} IDs | Novas: {len(new_pubs)}")
@@ -1889,14 +1891,11 @@ async def run(run_type: str, service: str = "claude",
     else:
         if service == "claude":
             log.info("Artefato não encontrado — gerando DOCX a partir do texto capturado...")
-        path = generate_docx(pubs, response, run_type, today, service)
+        path = generate_docx(pubs, response, run_type, avail_date, service)
 
     # ── 5. Atualizar estado ────────────────────────────────────────────────────
-    # O .txt gerado pela manhã (publicacoes_YYYY-MM-DD.txt) serve como referência
-    # para a tarde — nenhum arquivo adicional precisa ser salvo.
-
-    # Marca que esta análise foi executada hoje (usado pelo catch-up)
-    (BASE_DIR / f"ran_{today}_{run_type}").touch()
+    # Marca que esta análise foi executada (usado pelo catch-up)
+    (BASE_DIR / f"ran_{avail_date}_{run_type}").touch()
 
     send_to_supabase(cfg, path, structured, run_type, avail_date, pub_date, pubs)
 

@@ -12,6 +12,7 @@ Uso:
 """
 
 import sys
+import os
 import json
 import ssl
 import asyncio
@@ -31,13 +32,17 @@ from docx.enum.text import WD_LINE_SPACING, WD_ALIGN_PARAGRAPH
 from playwright.async_api import async_playwright, BrowserContext, Page
 
 # ─── Caminhos ────────────────────────────────────────────────────────────────
-HOME          = Path.home()
-BASE_DIR      = HOME / "Library" / "Application Support" / "AASPMonitor"
+HOME = Path.home()
+if sys.platform == "win32":
+    BASE_DIR  = Path(os.environ.get("APPDATA", HOME)) / "AASPMonitor"
+    OUTPUT_DIR = HOME / "Downloads"
+else:
+    BASE_DIR  = HOME / "Library" / "Application Support" / "AASPMonitor"
+    OUTPUT_DIR = HOME / "Downloads"
 CONFIG_FILE   = BASE_DIR / "config.json"
 PROCESSED_DIR = BASE_DIR / "processed"
 SESSIONS_DIR  = BASE_DIR / "sessions"
 LOG_FILE      = BASE_DIR / "aasp_monitor.log"
-OUTPUT_DIR    = HOME / "Downloads"
 
 for _d in [BASE_DIR, PROCESSED_DIR, SESSIONS_DIR]:
     _d.mkdir(exist_ok=True)
@@ -1506,14 +1511,23 @@ def generate_docx(pubs: List[Dict], response: str, run_type: str,
     log.info(f"Relatório salvo: {path}")
     return path
 
-# ─── Notificação macOS ─────────────────────────────────────────────────────────
+# ─── Notificações (macOS e Windows) ───────────────────────────────────────────
 def notify(title: str, msg: str) -> None:
     try:
-        subprocess.run(
-            ["osascript", "-e",
-             f'display notification "{msg}" with title "{title}" sound name "default"'],
-            check=False,
-        )
+        if sys.platform == "win32":
+            try:
+                from winotify import Notification, audio
+                toast = Notification(app_id="AASP Monitor", title=title, msg=msg)
+                toast.set_audio(audio.Default, loop=False)
+                toast.show()
+            except Exception:
+                pass
+        else:
+            subprocess.run(
+                ["osascript", "-e",
+                 f'display notification "{msg}" with title "{title}" sound name "default"'],
+                check=False,
+            )
     except Exception:
         pass
 

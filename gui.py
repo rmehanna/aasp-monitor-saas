@@ -12,12 +12,17 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from pathlib import Path
 
-BASE_DIR    = Path.home() / "Library" / "Application Support" / "AASPMonitor"
-CONFIG_FILE = BASE_DIR / "config.json"
-LOG_FILE    = BASE_DIR / "aasp_monitor.log"
-VENV_PY     = BASE_DIR / "venv" / "bin" / "python3"
-MAIN_SCRIPT = BASE_DIR / "aasp_monitor.py"
-OUTPUT_DIR  = Path.home() / "Downloads"
+_home = Path.home()
+if sys.platform == "win32":
+    BASE_DIR = Path(os.environ.get("APPDATA", _home)) / "AASPMonitor"
+    VENV_PY  = BASE_DIR / "venv" / "Scripts" / "python.exe"
+else:
+    BASE_DIR = _home / "Library" / "Application Support" / "AASPMonitor"
+    VENV_PY  = BASE_DIR / "venv" / "bin" / "python3"
+CONFIG_FILE  = BASE_DIR / "config.json"
+LOG_FILE     = BASE_DIR / "aasp_monitor.log"
+MAIN_SCRIPT  = BASE_DIR / "aasp_monitor.py"
+OUTPUT_DIR   = _home / "Downloads"
 SESSIONS_DIR = BASE_DIR / "sessions"
 
 # ─── Serviços de IA disponíveis ───────────────────────────────────────────────
@@ -849,10 +854,11 @@ class AASPApp(tk.Tk):
         if ok:
             self._set_status("Concluído ✅", SUCCESS, "●")
             self._log("\n✅  Execução concluída.\n")
-            subprocess.run(["osascript", "-e",
-                "'display notification \"Relatório gerado em ~/Downloads\" "
-                "with title \"AASP Monitor\" sound name \"default\"'"],
-                capture_output=True)
+            if sys.platform != "win32":
+                subprocess.run(["osascript", "-e",
+                    'display notification "Relatório gerado em ~/Downloads" '
+                    'with title "AASP Monitor" sound name "default"'],
+                    capture_output=True)
         else:
             self._set_status("Erro ❌", DANGER, "●")
             self._log("\n❌  A execução terminou com erro. Verifique o log.\n")
@@ -915,11 +921,12 @@ class AASPApp(tk.Tk):
             return
         self._log("\n▶  Instalando dependências...\n")
         self._set_status("Instalando...", WARNING, "●")
+        if sys.platform == "win32":
+            install_cmd = ["cmd", "/c", str(BASE_DIR / "install.bat")]
+        else:
+            install_cmd = ["bash", str(BASE_DIR / "install.sh")]
         threading.Thread(
-            target=lambda: self._run_cmd(
-                ["bash", str(BASE_DIR / "install.sh")],
-                done_msg="Instalação concluída."
-            ),
+            target=lambda: self._run_cmd(install_cmd, done_msg="Instalação concluída."),
             daemon=True
         ).start()
 

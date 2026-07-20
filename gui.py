@@ -933,7 +933,7 @@ class AASPApp(tk.Tk):
     def _run_cmd(self, cmd, done_msg="Concluído."):
         try:
             kwargs = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, encoding="utf-8")
+                          text=True, encoding="utf-8", errors="replace")
             if sys.platform == "win32":
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             proc = subprocess.Popen(cmd, **kwargs)

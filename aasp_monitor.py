@@ -47,6 +47,12 @@ LOG_FILE      = BASE_DIR / "aasp_monitor.log"
 for _d in [BASE_DIR, PROCESSED_DIR, SESSIONS_DIR]:
     _d.mkdir(exist_ok=True)
 
+# Garante saída UTF-8 no Windows (evita erro de codec no GUI)
+if sys.platform == "win32":
+    import io
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+
 # ─── API AASP ────────────────────────────────────────────────────────────────
 AASP_API = "https://intimacaoapi.aasp.org.br/api/Associado/intimacao/json"
 

@@ -968,15 +968,26 @@ async def _attach_and_verify(
     log.error(f"[{label}] Falha definitiva após 3 tentativas.")
     return False
 
+def _copy_to_clipboard(text: str) -> None:
+    if sys.platform == "win32":
+        subprocess.run("clip", input=text.encode("utf-16-le"), check=True, shell=True)
+    elif sys.platform == "darwin":
+        subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
+    else:
+        subprocess.run(["xclip", "-selection", "clipboard"],
+                       input=text.encode("utf-8"), check=True)
+
+_MOD = "Control" if sys.platform == "win32" else "Meta"
+
 async def _send_text_message(page: Page, service: str, input_el, text: str) -> None:
     """Digita e envia uma mensagem de texto puro no campo de input."""
     svc = AI_SERVICES[service]
-    subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
+    _copy_to_clipboard(text)
     await input_el.click()
     await asyncio.sleep(0.3)
-    await page.keyboard.press("Meta+a")
+    await page.keyboard.press(f"{_MOD}+a")
     await asyncio.sleep(0.1)
-    await page.keyboard.press("Meta+v")
+    await page.keyboard.press(f"{_MOD}+v")
     await asyncio.sleep(1.0)
     # Envia
     sent = False
@@ -1031,12 +1042,12 @@ async def ai_send_and_receive(
 
     # Cola o prompt (só chega aqui se o arquivo foi confirmado ou não havia arquivo)
     log.info(f"[{label}] Colando prompt ({len(prompt_text)} chars)...")
-    subprocess.run(["pbcopy"], input=prompt_text.encode("utf-8"), check=True)
+    _copy_to_clipboard(prompt_text)
     await input_el.click()
     await asyncio.sleep(0.4)
-    await page.keyboard.press("Meta+a")
+    await page.keyboard.press(f"{_MOD}+a")
     await asyncio.sleep(0.1)
-    await page.keyboard.press("Meta+v")
+    await page.keyboard.press(f"{_MOD}+v")
     await asyncio.sleep(1.0)
 
     content_check = ""

@@ -1945,7 +1945,10 @@ async def catchup() -> None:
     cfg = load_config()
     service = cfg.get("ai_service", "claude")
 
-    morning_plist   = agents / "com.aasp.monitor.morning.plist"
+    # Suporta tanto o nome antigo (morning/afternoon) quanto o atual (daily)
+    morning_plist   = (agents / "com.aasp.monitor.morning.plist"
+                       if (agents / "com.aasp.monitor.morning.plist").exists()
+                       else agents / "com.aasp.monitor.daily.plist")
     afternoon_plist = agents / "com.aasp.monitor.afternoon.plist"
 
     morning_ran   = (BASE_DIR / f"ran_{today}_morning").exists()

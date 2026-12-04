@@ -45,9 +45,7 @@ jobs:
           "
 
       - name: Run analysis (self-hosted)
-        run: python3 aasp_monitor.py ${{ inputs.run_type }} --ai ${{ inputs.service }}
-        env:
-          AASP_BASE_DIR: ""
+        run: python3 aasp_monitor.py ${{ inputs.run_type }} --ai ${{ inputs.service }} --saas
 
   # ── Servidor do GitHub (fallback, sem runner próprio) ─────────────────────
   analyze-cloud:

@@ -33,15 +33,22 @@ from docx.enum.text import WD_LINE_SPACING, WD_ALIGN_PARAGRAPH
 from playwright.async_api import async_playwright, BrowserContext, Page
 
 # ─── Modo CI (GitHub Actions) ─────────────────────────────────────────────────
-CI_MODE = "--ci" in sys.argv
+CI_MODE   = "--ci"   in sys.argv
+SAAS_MODE = "--saas" in sys.argv  # disparado pelo SaaS: não salva em Downloads
 
 # ─── Caminhos ────────────────────────────────────────────────────────────────
 HOME = Path.home()
 if CI_MODE:
-    # GitHub Actions: usa ~/.aasp como base, sem Downloads
+    # GitHub Actions cloud: usa ~/.aasp como base
     _env_base = os.environ.get("AASP_BASE_DIR", "")
     BASE_DIR   = Path(_env_base) if _env_base else HOME / ".aasp"
     OUTPUT_DIR = BASE_DIR / "output"
+elif SAAS_MODE:
+    # Runner próprio disparado pelo SaaS: usa diretório temporário
+    import tempfile
+    BASE_DIR   = HOME / "Library" / "Application Support" / "AASPMonitor" if sys.platform == "darwin" \
+                 else Path(os.environ.get("APPDATA", HOME)) / "AASPMonitor"
+    OUTPUT_DIR = Path(tempfile.mkdtemp(prefix="aasp_saas_"))
 elif sys.platform == "win32":
     BASE_DIR  = Path(os.environ.get("APPDATA", HOME)) / "AASPMonitor"
     OUTPUT_DIR = HOME / "Downloads"
@@ -2140,6 +2147,15 @@ async def run(run_type: str, service: str = "claude",
     (BASE_DIR / f"ran_{avail_date}_{run_type}").touch()
 
     send_to_supabase(cfg, path, structured, run_type, avail_date, pub_date, pubs, case_map)
+
+    # Modo SaaS: remove arquivo local após envio (usuário baixa pelo SaaS)
+    if SAAS_MODE and path.exists():
+        path.unlink()
+        try:
+            path.parent.rmdir()
+        except Exception:
+            pass
+        log.info("Arquivo local removido (modo SaaS — baixe pelo SaaS em Relatórios).")
 
     notify("AASP Monitor ✅", f"{len(pubs)} publicação(ões) — {path.name}")
     print(f"\n✅ Relatório gerado: {path}\n")

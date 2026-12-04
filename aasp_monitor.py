@@ -2157,7 +2157,8 @@ async def run(run_type: str, service: str = "claude",
             pass
         log.info("Arquivo local removido (modo SaaS — baixe pelo SaaS em Relatórios).")
 
-    notify("AASP Monitor ✅", f"{len(pubs)} publicação(ões) — {path.name}")
+    if not SAAS_MODE:
+        notify("AASP Monitor ✅", f"{len(pubs)} publicação(ões) — {path.name}")
     print(f"\n✅ Relatório gerado: {path}\n")
 
 

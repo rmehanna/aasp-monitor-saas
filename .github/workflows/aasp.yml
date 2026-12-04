@@ -38,11 +38,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: python3 -c "
-          import subprocess, sys
-          subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', 'playwright', 'python-docx', 'holidays'])
-          subprocess.check_call([sys.executable, '-m', 'playwright', 'install', 'chromium'])
-          "
+        run: python3 install_deps.py
 
       - name: Run analysis (self-hosted)
         run: python3 aasp_monitor.py ${{ inputs.run_type }} --ai ${{ inputs.service }} --saas

@@ -346,7 +346,11 @@ AI_SERVICES = {
         "input": [
             'textarea#chat-input',
             'textarea[placeholder]',
+            'textarea',
             'div[contenteditable="true"]',
+            '[data-testid="chat-input"]',
+            '.chat-input textarea',
+            '#chat-input',
         ],
         "send": [
             'button[aria-label="Send message"]',
@@ -1214,7 +1218,16 @@ async def ai_send_and_receive(
             continue
 
     if not input_el:
-        await page.screenshot(path=str(BASE_DIR / f"debug_{service}_input.png"), full_page=True)
+        # Tira screenshot e loga todos os elementos interativos para diagnóstico
+        ss = OUTPUT_DIR / f"debug_{service}_input.png"
+        await page.screenshot(path=str(ss), full_page=True)
+        log.info(f"[{label}] Screenshot salvo: {ss}")
+        interactive = await page.evaluate("""() =>
+            Array.from(document.querySelectorAll('textarea, input, [contenteditable]'))
+                .map(e => ({tag: e.tagName, id: e.id, cls: e.className.substring(0,60),
+                            placeholder: e.placeholder || '', visible: e.offsetParent !== null}))
+        """)
+        log.info(f"[{label}] Elementos interativos na página: {interactive}")
         raise RuntimeError(f"Campo de input do {label} não encontrado.")
 
     # ── Anexa arquivo e CONFIRMA antes de colar o prompt ────────────────────

@@ -99,5 +99,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: debug-screenshots
-          path: /home/runner/.aasp/output/*.png
+          path: |
+            /home/runner/.aasp/output/*.png
+            /home/runner/.aasp/*.png
           if-no-files-found: ignore

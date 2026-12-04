@@ -433,9 +433,10 @@ async def _ci_deepseek_login(page: Page) -> bool:
         }""")
         log.info(f"[CI] Inputs encontrados na página: {inputs_info}")
 
-        # Preenche e-mail
-        for sel in ['input[name="email"]', 'input[type="email"]', 'input[placeholder*="email" i]',
-                    'input[placeholder*="Phone" i]', 'input:first-of-type']:
+        # Preenche e-mail — usa os inputs visíveis em ordem (1º = e-mail, 2º = senha)
+        inputs = page.locator('.ds-input__input, input[type="text"], input[type="email"], input:not([type="password"])')
+        for sel in ['.ds-input__input', 'input[placeholder*="email" i]',
+                    'input[placeholder*="Phone" i]', 'input[type="text"]', 'input:first-of-type']:
             try:
                 el = page.locator(sel).first
                 if await el.count() and await el.is_visible(timeout=2000):
@@ -447,8 +448,8 @@ async def _ci_deepseek_login(page: Page) -> bool:
 
         await asyncio.sleep(0.5)
 
-        # Preenche senha
-        for sel in ['input[name="password"]', 'input[type="password"]']:
+        # Preenche senha — segundo input ou input[type=password]
+        for sel in ['input[type="password"]', '.ds-input__input:nth-of-type(2)']:
             try:
                 el = page.locator(sel).first
                 if await el.count() and await el.is_visible(timeout=2000):
@@ -834,15 +835,22 @@ async def ai_is_logged_in(page: Page, service: str) -> bool:
     await asyncio.sleep(2)
 
     needs_login = any(bad in page.url for bad in svc["login_url_bad"])
+    chat_input_found = False
     if not needs_login:
         for sel in svc["input"]:
             try:
                 if await page.locator(sel).count():
+                    chat_input_found = True
                     return True
             except Exception:
                 continue
 
-    # CI: cookies restaurados não foram suficientes — tenta login por e-mail/senha
+    # Se não achou o input de chat, provavelmente está na tela de login
+    # (DeepSeek mostra login sem "/login" na URL quando cookies expiram)
+    if not chat_input_found:
+        needs_login = True
+
+    # CI: tenta login por e-mail/senha
     if CI_MODE and needs_login:
         if service == "deepseek":
             ok = await _ci_deepseek_login(page)

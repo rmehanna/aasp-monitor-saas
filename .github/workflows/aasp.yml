@@ -14,17 +14,21 @@ on:
       service:
         description: 'IA a usar'
         required: true
-        default: 'deepseek'
+        default: 'claude'
         type: choice
         options:
-          - deepseek
           - claude
           - chatgpt
+          - deepseek
           - gemini
+      runner_label:
+        description: 'Label do runner (deixe vazio para usar servidor do GitHub)'
+        required: false
+        default: ''
 
 jobs:
   analyze:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_label != '' && fromJSON(format('["self-hosted", "{0}"]', inputs.runner_label)) || 'ubuntu-latest' }}
     timeout-minutes: 30
 
     env:

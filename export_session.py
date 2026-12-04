@@ -61,18 +61,36 @@ async def export_session(service: str):
         await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
 
         print("Aguardando você fechar o browser (máx. 10 minutos)...")
+        # Captura cookies periodicamente enquanto aguarda o browser fechar
+        last_cookies = []
+        async def _track_cookies():
+            nonlocal last_cookies
+            while True:
+                try:
+                    c = await ctx.cookies()
+                    if len(c) > len(last_cookies):
+                        last_cookies = c
+                        print(f"  → {len(c)} cookies capturados...")
+                    await asyncio.sleep(3)
+                except Exception:
+                    break
+
+        track_task = asyncio.create_task(_track_cookies())
         try:
             await page.wait_for_event("close", timeout=600_000)
         except Exception:
             pass
+        # Aguarda mais 2s após fechar para capturar cookies finais
+        await asyncio.sleep(2)
+        track_task.cancel()
 
-        cookies = await ctx.cookies()
-        storage = await page.evaluate("() => JSON.stringify(localStorage)")
+        cookies = last_cookies or await ctx.cookies()
+        storage = {}
         await ctx.close()
 
     session_data = {
         "cookies": cookies,
-        "localStorage": json.loads(storage or "{}"),
+        "localStorage": storage if isinstance(storage, dict) else {},
     }
 
     encoded = base64.b64encode(json.dumps(session_data).encode()).decode()

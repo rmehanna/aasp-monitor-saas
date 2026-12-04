@@ -422,9 +422,29 @@ async def _ci_deepseek_login(page: Page) -> bool:
         pass_sel = 'input[name="password"], input[type="password"]'
         await page.fill(pass_sel, password)
         await asyncio.sleep(0.5)
-        # Clica em entrar
-        btn_sel = 'button[type="submit"], button:has-text("Log In"), button:has-text("Login"), button:has-text("Entrar")'
-        await page.click(btn_sel)
+        # Clica em entrar — tenta múltiplos seletores
+        btn_sels = [
+            'button[type="submit"]',
+            'div[role="button"]:has-text("Log in")',
+            'div[role="button"]:has-text("Login")',
+            'button:has-text("Log in")',
+            'button:has-text("Login")',
+            'button:has-text("Sign in")',
+            'button:has-text("Entrar")',
+        ]
+        clicked = False
+        for btn_sel in btn_sels:
+            try:
+                btn = page.locator(btn_sel).first
+                if await btn.count() and await btn.is_visible(timeout=3000):
+                    await btn.click()
+                    clicked = True
+                    break
+            except Exception:
+                continue
+        if not clicked:
+            log.warning("[CI] Botão de login não encontrado — tentando Enter no campo de senha.")
+            await page.keyboard.press("Enter")
         await asyncio.sleep(5)
         # Verifica se login funcionou
         if "login" not in page.url and "sign_in" not in page.url:
@@ -774,15 +794,15 @@ async def ai_is_logged_in(page: Page, service: str) -> bool:
             except Exception:
                 continue
 
-    # CI: tenta login automático (DeepSeek por e-mail/senha; demais por cookies)
-    if CI_MODE and (needs_login or True):
+    # CI: cookies restaurados não foram suficientes — tenta login por e-mail/senha
+    if CI_MODE and needs_login:
         if service == "deepseek":
             ok = await _ci_deepseek_login(page)
             if ok:
                 await page.goto(svc["url"], wait_until="domcontentloaded", timeout=30_000)
                 await asyncio.sleep(3)
                 return True
-        log.warning(f"[CI] Sessão {service} não encontrada nos cookies restaurados.")
+        log.warning(f"[CI] Sessão {service} expirada e login automático não disponível.")
         return False
 
     return not needs_login

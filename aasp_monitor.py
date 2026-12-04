@@ -413,47 +413,91 @@ async def _ci_deepseek_login(page: Page) -> bool:
     try:
         log.info("[CI] Fazendo login no DeepSeek...")
         await page.goto("https://chat.deepseek.com/sign_in", wait_until="domcontentloaded", timeout=30_000)
-        await asyncio.sleep(2)
+        await asyncio.sleep(3)
+
+        # Screenshot para diagnóstico
+        ss_path = str(OUTPUT_DIR / "debug_deepseek_login.png")
+        await page.screenshot(path=ss_path, full_page=True)
+        log.info(f"[CI] Screenshot da tela de login salvo: {ss_path}")
+
+        # Log de todos os inputs visíveis para diagnóstico
+        inputs_info = await page.evaluate("""() => {
+            return Array.from(document.querySelectorAll('input')).map(el => ({
+                type: el.type, name: el.name, placeholder: el.placeholder,
+                id: el.id, visible: el.offsetParent !== null
+            }));
+        }""")
+        log.info(f"[CI] Inputs encontrados na página: {inputs_info}")
+
         # Preenche e-mail
-        email_sel = 'input[name="email"], input[type="email"], input[placeholder*="email" i]'
-        await page.fill(email_sel, email)
+        for sel in ['input[name="email"]', 'input[type="email"]', 'input[placeholder*="email" i]',
+                    'input[placeholder*="Phone" i]', 'input:first-of-type']:
+            try:
+                el = page.locator(sel).first
+                if await el.count() and await el.is_visible(timeout=2000):
+                    await el.fill(email)
+                    log.info(f"[CI] E-mail preenchido via '{sel}'.")
+                    break
+            except Exception:
+                continue
+
         await asyncio.sleep(0.5)
+
         # Preenche senha
-        pass_sel = 'input[name="password"], input[type="password"]'
-        await page.fill(pass_sel, password)
+        for sel in ['input[name="password"]', 'input[type="password"]']:
+            try:
+                el = page.locator(sel).first
+                if await el.count() and await el.is_visible(timeout=2000):
+                    await el.fill(password)
+                    log.info(f"[CI] Senha preenchida via '{sel}'.")
+                    break
+            except Exception:
+                continue
+
         await asyncio.sleep(0.5)
-        # Clica em entrar — tenta múltiplos seletores
+
+        # Clica em entrar — tenta múltiplos seletores, fallback para Enter
         btn_sels = [
             'button[type="submit"]',
-            'div[role="button"]:has-text("Log in")',
-            'div[role="button"]:has-text("Login")',
             'button:has-text("Log in")',
             'button:has-text("Login")',
             'button:has-text("Sign in")',
-            'button:has-text("Entrar")',
+            'button:has-text("Continue")',
+            'div[role="button"]:has-text("Log in")',
+            'div[role="button"]:has-text("Login")',
         ]
         clicked = False
         for btn_sel in btn_sels:
             try:
                 btn = page.locator(btn_sel).first
-                if await btn.count() and await btn.is_visible(timeout=3000):
+                if await btn.count() and await btn.is_visible(timeout=2000):
                     await btn.click()
                     clicked = True
+                    log.info(f"[CI] Botão clicado: '{btn_sel}'.")
                     break
             except Exception:
                 continue
         if not clicked:
-            log.warning("[CI] Botão de login não encontrado — tentando Enter no campo de senha.")
+            log.warning("[CI] Botão não encontrado — enviando Enter.")
             await page.keyboard.press("Enter")
-        await asyncio.sleep(5)
-        # Verifica se login funcionou
-        if "login" not in page.url and "sign_in" not in page.url:
+
+        await asyncio.sleep(6)
+
+        # Screenshot pós-login
+        await page.screenshot(path=str(OUTPUT_DIR / "debug_deepseek_post_login.png"), full_page=True)
+        log.info(f"[CI] URL pós-login: {page.url}")
+
+        if "login" not in page.url and "sign_in" not in page.url and "signin" not in page.url:
             log.info("[CI] Login DeepSeek bem-sucedido.")
             return True
-        log.warning(f"[CI] Login DeepSeek pode ter falhado. URL atual: {page.url}")
+        log.warning(f"[CI] Login DeepSeek falhou. URL: {page.url}")
         return False
     except Exception as e:
         log.error(f"[CI] Erro no login DeepSeek: {e}")
+        try:
+            await page.screenshot(path=str(OUTPUT_DIR / "debug_deepseek_error.png"), full_page=True)
+        except Exception:
+            pass
         return False
 
 # ─── Prompts por serviço ──────────────────────────────────────────────────────

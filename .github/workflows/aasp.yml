@@ -1,0 +1,95 @@
+name: AASP Monitor
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_type:
+        description: 'Tipo de análise'
+        required: true
+        default: 'morning'
+        type: choice
+        options:
+          - morning
+          - complement
+      service:
+        description: 'IA a usar'
+        required: true
+        default: 'claude'
+        type: choice
+        options:
+          - claude
+          - chatgpt
+          - deepseek
+          - gemini
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install playwright python-docx holidays
+          playwright install chromium --with-deps
+
+      - name: Restore session
+        env:
+          CLAUDE_SESSION:   ${{ secrets.CLAUDE_SESSION }}
+          CHATGPT_SESSION:  ${{ secrets.CHATGPT_SESSION }}
+          DEEPSEEK_SESSION: ${{ secrets.DEEPSEEK_SESSION }}
+          GEMINI_SESSION:   ${{ secrets.GEMINI_SESSION }}
+        run: |
+          python3 - <<'EOF'
+          import os, json, base64, sys
+          from pathlib import Path
+
+          service = os.environ.get("SERVICE", "claude")
+          key     = service.upper() + "_SESSION"
+          encoded = os.environ.get(key, "")
+          if not encoded:
+              print(f"::warning::Secret {key} não encontrado. Sessão não restaurada.")
+              sys.exit(0)
+
+          sessions_dir = Path.home() / ".aasp" / "sessions" / service / "Default"
+          sessions_dir.mkdir(parents=True, exist_ok=True)
+
+          data = json.loads(base64.b64decode(encoded).decode())
+
+          # Salva cookies em arquivo JSON para ser carregado pelo script
+          cookies_file = Path.home() / ".aasp" / f"cookies_{service}.json"
+          cookies_file.write_text(json.dumps(data.get("cookies", [])))
+          print(f"Sessão {service} restaurada: {len(data.get('cookies', []))} cookies.")
+          EOF
+        env:
+          SERVICE: ${{ inputs.service }}
+
+      - name: Write config
+        run: |
+          mkdir -p ~/.aasp
+          cat > ~/.aasp/config.json <<EOF
+          {
+            "chave_aasp":             "${{ secrets.AASP_CHAVE }}",
+            "supabase_url":           "${{ secrets.SUPABASE_URL }}",
+            "supabase_service_role_key": "${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}",
+            "ai_service":             "${{ inputs.service }}",
+            "txt_retention_days":     30
+          }
+          EOF
+
+      - name: Run analysis
+        run: |
+          python3 aasp_monitor.py ${{ inputs.run_type }} --ai ${{ inputs.service }} --ci
+        env:
+          AASP_BASE_DIR:    ${{ github.workspace }}/../.aasp
+          DEEPSEEK_EMAIL:   ${{ secrets.DEEPSEEK_EMAIL }}
+          DEEPSEEK_PASSWORD: ${{ secrets.DEEPSEEK_PASSWORD }}
+          SERVICE:          ${{ inputs.service }}

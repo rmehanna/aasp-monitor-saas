@@ -5,6 +5,7 @@ Rogério Braz Mehanna Khamis
 
 Uso:
     python3 aasp_monitor.py morning [--ai claude|chatgpt|gemini|deepseek]
+    python3 aasp_monitor.py morning [--ai ...] [--ci]   # modo GitHub Actions
     python3 aasp_monitor.py --init-claude
     python3 aasp_monitor.py --init-chatgpt
     python3 aasp_monitor.py --init-gemini
@@ -31,9 +32,17 @@ from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_LINE_SPACING, WD_ALIGN_PARAGRAPH
 from playwright.async_api import async_playwright, BrowserContext, Page
 
+# ─── Modo CI (GitHub Actions) ─────────────────────────────────────────────────
+CI_MODE = "--ci" in sys.argv
+
 # ─── Caminhos ────────────────────────────────────────────────────────────────
 HOME = Path.home()
-if sys.platform == "win32":
+if CI_MODE:
+    # GitHub Actions: usa ~/.aasp como base, sem Downloads
+    _env_base = os.environ.get("AASP_BASE_DIR", "")
+    BASE_DIR   = Path(_env_base) if _env_base else HOME / ".aasp"
+    OUTPUT_DIR = BASE_DIR / "output"
+elif sys.platform == "win32":
     BASE_DIR  = Path(os.environ.get("APPDATA", HOME)) / "AASPMonitor"
     OUTPUT_DIR = HOME / "Downloads"
 else:
@@ -44,8 +53,8 @@ PROCESSED_DIR = BASE_DIR / "processed"
 SESSIONS_DIR  = BASE_DIR / "sessions"
 LOG_FILE      = BASE_DIR / "aasp_monitor.log"
 
-for _d in [BASE_DIR, PROCESSED_DIR, SESSIONS_DIR]:
-    _d.mkdir(exist_ok=True)
+for _d in [BASE_DIR, PROCESSED_DIR, SESSIONS_DIR, OUTPUT_DIR]:
+    _d.mkdir(parents=True, exist_ok=True)
 
 # Garante saída UTF-8 no Windows (evita erro de codec no GUI)
 if sys.platform == "win32":
@@ -170,12 +179,58 @@ def pub_id(text: str) -> str:
 
 # ─── Configuração ─────────────────────────────────────────────────────────────
 def load_config() -> Dict:
-    if not CONFIG_FILE.exists():
+    # CI: config escrita pelo workflow a partir dos secrets do GitHub
+    config_path = BASE_DIR / "config.json"
+    if not config_path.exists():
         sys.exit("❌ Config não encontrada. Configure a chave AASP no app.")
-    cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    cfg = json.loads(config_path.read_text(encoding="utf-8"))
     if not cfg.get("chave_aasp"):
         sys.exit("❌ Chave AASP não configurada. Acesse Configurações → AASP.")
     return cfg
+
+
+def lookup_cases_from_supabase(cnj_numbers: List[str]) -> Dict[str, Dict]:
+    """Consulta o SaaS para identificar cliente e adverso por número CNJ.
+    Retorna dict {cnj: {cliente, adverso, case_id}} para enriquecer o prompt."""
+    if not cnj_numbers:
+        return {}
+    cfg = load_config()
+    sb_url = cfg.get("supabase_url", "").rstrip("/")
+    key    = cfg.get("supabase_service_role_key", "")
+    if not sb_url or not key:
+        return {}
+    try:
+        # Busca cases com joins em clients (active_party e passive_party)
+        cnj_filter = ",".join(f'"{c}"' for c in cnj_numbers if c)
+        url = (
+            f"{sb_url}/rest/v1/cases"
+            f"?cnj_number=in.({cnj_filter})"
+            f"&select=id,cnj_number,client_id,active_party_id,passive_party_id"
+            f",client:client_id(name)"
+            f",active_party:active_party_id(name)"
+            f",passive_party:passive_party_id(name)"
+        )
+        result = _sb_request("GET", url, key)
+        mapping = {}
+        for row in (result if isinstance(result, list) else []):
+            cnj = row.get("cnj_number", "")
+            if not cnj:
+                continue
+            cliente = (
+                (row.get("client") or {}).get("name")
+                or (row.get("active_party") or {}).get("name")
+            )
+            adverso = (row.get("passive_party") or {}).get("name")
+            mapping[cnj] = {
+                "cliente":  cliente,
+                "adverso":  adverso,
+                "case_id":  row.get("id"),
+            }
+        log.info(f"Supabase lookup: {len(mapping)} processo(s) identificado(s) de {len(cnj_numbers)}.")
+        return mapping
+    except Exception as e:
+        log.warning(f"Supabase lookup falhou (prosseguindo sem identificação): {e}")
+        return {}
 
 # ─── Serviços de IA — Seletores e URLs ───────────────────────────────────────
 AI_SERVICES = {
@@ -328,12 +383,58 @@ def _browser_args():
     return ["--no-sandbox", "--disable-blink-features=AutomationControlled"]
 
 async def ai_ctx(pw, service: str):
-    return await pw.chromium.launch_persistent_context(
+    headless = CI_MODE
+    ctx = await pw.chromium.launch_persistent_context(
         str(SESSIONS_DIR / service),
-        headless=False,
+        headless=headless,
         viewport={"width": 1280, "height": 1000},
         args=_browser_args(),
     )
+    # CI: restaura cookies exportados via export_session.py
+    if CI_MODE:
+        cookies_file = BASE_DIR / f"cookies_{service}.json"
+        if cookies_file.exists():
+            try:
+                cookies = json.loads(cookies_file.read_text())
+                await ctx.add_cookies(cookies)
+                log.info(f"[CI] {len(cookies)} cookies restaurados para {service}.")
+            except Exception as e:
+                log.warning(f"[CI] Falha ao restaurar cookies: {e}")
+    return ctx
+
+
+async def _ci_deepseek_login(page: Page) -> bool:
+    """Login automático no DeepSeek com e-mail e senha (apenas em modo CI)."""
+    email    = os.environ.get("DEEPSEEK_EMAIL", "")
+    password = os.environ.get("DEEPSEEK_PASSWORD", "")
+    if not email or not password:
+        log.warning("[CI] DEEPSEEK_EMAIL ou DEEPSEEK_PASSWORD não definidos.")
+        return False
+    try:
+        log.info("[CI] Fazendo login no DeepSeek...")
+        await page.goto("https://chat.deepseek.com/sign_in", wait_until="domcontentloaded", timeout=30_000)
+        await asyncio.sleep(2)
+        # Preenche e-mail
+        email_sel = 'input[name="email"], input[type="email"], input[placeholder*="email" i]'
+        await page.fill(email_sel, email)
+        await asyncio.sleep(0.5)
+        # Preenche senha
+        pass_sel = 'input[name="password"], input[type="password"]'
+        await page.fill(pass_sel, password)
+        await asyncio.sleep(0.5)
+        # Clica em entrar
+        btn_sel = 'button[type="submit"], button:has-text("Log In"), button:has-text("Login"), button:has-text("Entrar")'
+        await page.click(btn_sel)
+        await asyncio.sleep(5)
+        # Verifica se login funcionou
+        if "login" not in page.url and "sign_in" not in page.url:
+            log.info("[CI] Login DeepSeek bem-sucedido.")
+            return True
+        log.warning(f"[CI] Login DeepSeek pode ter falhado. URL atual: {page.url}")
+        return False
+    except Exception as e:
+        log.error(f"[CI] Erro no login DeepSeek: {e}")
+        return False
 
 # ─── Prompts por serviço ──────────────────────────────────────────────────────
 
@@ -501,7 +602,8 @@ def get_prompt(service: str, txt_path: Optional[Path] = None) -> str:
         return base + f"\n\nSEGUE O CONTEÚDO DAS PUBLICAÇÕES:\n\n{content}"
     return base
 
-def save_pubs_txt(pubs: List[Dict], avail: date, pub: date, run_type: str = "morning") -> Path:
+def save_pubs_txt(pubs: List[Dict], avail: date, pub: date, run_type: str = "morning",
+                  case_map: Optional[Dict] = None) -> Path:
     lines = [
         f"PUBLICAÇÕES AASP — {fmt(avail)}",
         f"Data da disponibilização: {fmt(avail)} ({wday(avail)})",
@@ -510,9 +612,16 @@ def save_pubs_txt(pubs: List[Dict], avail: date, pub: date, run_type: str = "mor
         "=" * 60, "",
     ]
     for i, p in enumerate(pubs, 1):
-        lines += [f"PUBLICAÇÃO {i}:", p["text"], "", "-" * 60, ""]
-    # Manhã: publicacoes_YYYY-MM-DD.txt (referência para a tarde)
-    # Tarde:  publicacoes_YYYY-MM-DD_tarde.txt (não sobrescreve a manhã)
+        lines.append(f"PUBLICAÇÃO {i}:")
+        # Enriquece com dados do SaaS se disponíveis
+        cnj = p.get("processo", "")
+        if case_map and cnj and cnj in case_map:
+            info = case_map[cnj]
+            if info.get("cliente"):
+                lines.append(f"[Cliente identificado no sistema: {info['cliente']}]")
+            if info.get("adverso"):
+                lines.append(f"[Parte adversa identificada: {info['adverso']}]")
+        lines += [p["text"], "", "-" * 60, ""]
     suffix = "" if run_type == "morning" else "_tarde"
     txt_path = BASE_DIR / f"publicacoes_{avail.isoformat()}{suffix}.txt"
     txt_path.write_text("\n".join(lines), encoding="utf-8")
@@ -655,16 +764,28 @@ async def ai_is_logged_in(page: Page, service: str) -> bool:
     except Exception:
         pass
     await asyncio.sleep(2)
-    for bad in svc["login_url_bad"]:
-        if bad in page.url:
-            return False
-    for sel in svc["input"]:
-        try:
-            if await page.locator(sel).count():
+
+    needs_login = any(bad in page.url for bad in svc["login_url_bad"])
+    if not needs_login:
+        for sel in svc["input"]:
+            try:
+                if await page.locator(sel).count():
+                    return True
+            except Exception:
+                continue
+
+    # CI: tenta login automático (DeepSeek por e-mail/senha; demais por cookies)
+    if CI_MODE and (needs_login or True):
+        if service == "deepseek":
+            ok = await _ci_deepseek_login(page)
+            if ok:
+                await page.goto(svc["url"], wait_until="domcontentloaded", timeout=30_000)
+                await asyncio.sleep(3)
                 return True
-        except Exception:
-            continue
-    return True
+        log.warning(f"[CI] Sessão {service} não encontrada nos cookies restaurados.")
+        return False
+
+    return not needs_login
 
 async def _dismiss_overlays(page: Page, service: str) -> None:
     """Fecha popups, banners de cookies e modais que possam estar bloqueando a UI."""
@@ -1652,7 +1773,7 @@ def build_baseline_structured(pubs_raw: List[Dict]) -> dict:
 
 def send_to_supabase(cfg: dict, docx_path: Path, structured: dict,
                      run_type: str, avail_date: date, pub_date: date,
-                     pubs_raw: List[Dict]) -> None:
+                     pubs_raw: List[Dict], case_map: Optional[Dict] = None) -> None:
     """Faz upload do .docx e insere os dados estruturados no Supabase (via REST puro)."""
     sb_url = cfg.get("supabase_url", "").rstrip("/")
     key    = cfg.get("supabase_service_role_key", "")
@@ -1707,6 +1828,7 @@ def send_to_supabase(cfg: dict, docx_path: Path, structured: dict,
                     "providencias":    pub.get("providencias", []),
                     "sem_providencia": pub.get("sem_providencia", False),
                     "status":          "pendente",
+                    "case_id":         (case_map or {}).get(cnj or "", {}).get("case_id"),
                 },
             )
         log.info(f"Supabase: relatório e "
@@ -1770,8 +1892,12 @@ async def run(run_type: str, service: str = "claude",
             print(f"PUBS_TOTAL:{len(pubs)}")
             log.info(f"Análise complementar: {len(pubs)} publicação(ões) nova(s).")
 
+    # ── 2b. Enriquecer com dados do SaaS (identificação de clientes por CNJ) ──
+    cnj_numbers = [p.get("processo", "") for p in pubs if p.get("processo")]
+    case_map = lookup_cases_from_supabase(cnj_numbers)
+
     # ── 3. Enviar para IA ─────────────────────────────────────────────────────
-    txt_path = save_pubs_txt(pubs, avail_date, pub_date, run_type)
+    txt_path = save_pubs_txt(pubs, avail_date, pub_date, run_type, case_map=case_map)
     log.info(f"Publicações salvas em: {txt_path}")
 
     # Claude: envia arquivo como anexo → gera artefato .docx
@@ -1928,7 +2054,7 @@ async def run(run_type: str, service: str = "claude",
     # Marca que esta análise foi executada (usado pelo catch-up)
     (BASE_DIR / f"ran_{avail_date}_{run_type}").touch()
 
-    send_to_supabase(cfg, path, structured, run_type, avail_date, pub_date, pubs)
+    send_to_supabase(cfg, path, structured, run_type, avail_date, pub_date, pubs, case_map)
 
     notify("AASP Monitor ✅", f"{len(pubs)} publicação(ões) — {path.name}")
     print(f"\n✅ Relatório gerado: {path}\n")

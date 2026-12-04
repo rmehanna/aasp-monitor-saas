@@ -37,6 +37,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --quiet playwright python-docx holidays
+          python3 -m playwright install chromium
+
       - name: Run analysis (self-hosted)
         run: |
           python3 aasp_monitor.py ${{ inputs.run_type }} --ai ${{ inputs.service }}

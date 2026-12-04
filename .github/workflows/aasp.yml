@@ -14,18 +14,28 @@ on:
       service:
         description: 'IA a usar'
         required: true
-        default: 'claude'
+        default: 'deepseek'
         type: choice
         options:
+          - deepseek
           - claude
           - chatgpt
-          - deepseek
           - gemini
 
 jobs:
   analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+
+    env:
+      SERVICE: ${{ inputs.service }}
+      AASP_BASE_DIR: /home/runner/.aasp
+      DEEPSEEK_EMAIL: ${{ secrets.DEEPSEEK_EMAIL }}
+      DEEPSEEK_PASSWORD: ${{ secrets.DEEPSEEK_PASSWORD }}
+      DEEPSEEK_SESSION: ${{ secrets.DEEPSEEK_SESSION }}
+      CLAUDE_SESSION: ${{ secrets.CLAUDE_SESSION }}
+      CHATGPT_SESSION: ${{ secrets.CHATGPT_SESSION }}
+      GEMINI_SESSION: ${{ secrets.GEMINI_SESSION }}
 
     steps:
       - name: Checkout
@@ -42,52 +52,44 @@ jobs:
           playwright install chromium --with-deps
 
       - name: Restore session
-        env:
-          CLAUDE_SESSION:   ${{ secrets.CLAUDE_SESSION }}
-          CHATGPT_SESSION:  ${{ secrets.CHATGPT_SESSION }}
-          DEEPSEEK_SESSION: ${{ secrets.DEEPSEEK_SESSION }}
-          GEMINI_SESSION:   ${{ secrets.GEMINI_SESSION }}
-          SERVICE:          ${{ inputs.service }}
         run: |
           python3 - <<'EOF'
           import os, json, base64, sys
           from pathlib import Path
 
-          service = os.environ.get("SERVICE", "claude")
+          service = os.environ.get("SERVICE", "deepseek")
           key     = service.upper() + "_SESSION"
           encoded = os.environ.get(key, "")
           if not encoded:
-              print(f"::warning::Secret {key} não encontrado. Sessão não restaurada.")
+              print(f"::warning::Secret {key} nao encontrado. Sessao nao restaurada.")
               sys.exit(0)
 
-          sessions_dir = Path.home() / ".aasp" / "sessions" / service / "Default"
-          sessions_dir.mkdir(parents=True, exist_ok=True)
+          base = Path(os.environ.get("AASP_BASE_DIR", Path.home() / ".aasp"))
+          base.mkdir(parents=True, exist_ok=True)
 
           data = json.loads(base64.b64decode(encoded).decode())
-
-          cookies_file = Path.home() / ".aasp" / f"cookies_{service}.json"
+          cookies_file = base / f"cookies_{service}.json"
           cookies_file.write_text(json.dumps(data.get("cookies", [])))
-          print(f"Sessão {service} restaurada: {len(data.get('cookies', []))} cookies.")
+          print(f"Sessao {service} restaurada: {len(data.get('cookies', []))} cookies.")
           EOF
 
       - name: Write config
         run: |
-          mkdir -p ~/.aasp
-          cat > ~/.aasp/config.json <<EOF
+          mkdir -p /home/runner/.aasp
+          cat > /home/runner/.aasp/config.json << 'ENDOFCONFIG'
           {
-            "chave_aasp":             "${{ secrets.AASP_CHAVE }}",
-            "supabase_url":           "${{ secrets.SUPABASE_URL }}",
-            "supabase_service_role_key": "${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}",
-            "ai_service":             "${{ inputs.service }}",
-            "txt_retention_days":     30
+            "chave_aasp": "AASP_PLACEHOLDER",
+            "supabase_url": "SB_URL_PLACEHOLDER",
+            "supabase_service_role_key": "SB_KEY_PLACEHOLDER",
+            "ai_service": "SERVICE_PLACEHOLDER",
+            "txt_retention_days": 30
           }
-          EOF
+          ENDOFCONFIG
+          sed -i "s|AASP_PLACEHOLDER|${{ secrets.AASP_CHAVE }}|g" /home/runner/.aasp/config.json
+          sed -i "s|SB_URL_PLACEHOLDER|${{ secrets.SUPABASE_URL }}|g" /home/runner/.aasp/config.json
+          sed -i "s|SB_KEY_PLACEHOLDER|${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}|g" /home/runner/.aasp/config.json
+          sed -i "s|SERVICE_PLACEHOLDER|${{ inputs.service }}|g" /home/runner/.aasp/config.json
 
       - name: Run analysis
         run: |
           python3 aasp_monitor.py ${{ inputs.run_type }} --ai ${{ inputs.service }} --ci
-        env:
-          AASP_BASE_DIR:    ${{ github.workspace }}/../.aasp
-          DEEPSEEK_EMAIL:   ${{ secrets.DEEPSEEK_EMAIL }}
-          DEEPSEEK_PASSWORD: ${{ secrets.DEEPSEEK_PASSWORD }}
-          SERVICE:          ${{ inputs.service }}

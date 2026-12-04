@@ -22,24 +22,42 @@ on:
           - deepseek
           - gemini
       runner_label:
-        description: 'Label do runner (deixe vazio para usar servidor do GitHub)'
+        description: 'Label do runner próprio (vazio = servidor do GitHub)'
         required: false
         default: ''
 
 jobs:
-  analyze:
-    runs-on: ${{ inputs.runner_label != '' && fromJSON(format('["self-hosted", "{0}"]', inputs.runner_label)) || 'ubuntu-latest' }}
+  # ── Runner próprio (Mac/Windows do usuário) ───────────────────────────────
+  analyze-self-hosted:
+    if: ${{ inputs.runner_label != '' }}
+    runs-on: [self-hosted, "${{ inputs.runner_label }}"]
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run analysis (self-hosted)
+        run: |
+          python3 aasp_monitor.py ${{ inputs.run_type }} --ai ${{ inputs.service }}
+        env:
+          AASP_BASE_DIR: ""
+
+  # ── Servidor do GitHub (fallback, sem runner próprio) ─────────────────────
+  analyze-cloud:
+    if: ${{ inputs.runner_label == '' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
 
     env:
-      SERVICE: ${{ inputs.service }}
-      AASP_BASE_DIR: /home/runner/.aasp
-      DEEPSEEK_EMAIL: ${{ secrets.DEEPSEEK_EMAIL }}
+      SERVICE:          ${{ inputs.service }}
+      AASP_BASE_DIR:    /home/runner/.aasp
+      DEEPSEEK_EMAIL:   ${{ secrets.DEEPSEEK_EMAIL }}
       DEEPSEEK_PASSWORD: ${{ secrets.DEEPSEEK_PASSWORD }}
       DEEPSEEK_SESSION: ${{ secrets.DEEPSEEK_SESSION }}
-      CLAUDE_SESSION: ${{ secrets.CLAUDE_SESSION }}
-      CHATGPT_SESSION: ${{ secrets.CHATGPT_SESSION }}
-      GEMINI_SESSION: ${{ secrets.GEMINI_SESSION }}
+      CLAUDE_SESSION:   ${{ secrets.CLAUDE_SESSION }}
+      CHATGPT_SESSION:  ${{ secrets.CHATGPT_SESSION }}
+      GEMINI_SESSION:   ${{ secrets.GEMINI_SESSION }}
 
     steps:
       - name: Checkout
@@ -65,12 +83,11 @@ jobs:
           key     = service.upper() + "_SESSION"
           encoded = os.environ.get(key, "")
           if not encoded:
-              print(f"::warning::Secret {key} nao encontrado. Sessao nao restaurada.")
+              print(f"::warning::Secret {key} nao encontrado.")
               sys.exit(0)
 
-          base = Path(os.environ.get("AASP_BASE_DIR", Path.home() / ".aasp"))
+          base = Path(os.environ.get("AASP_BASE_DIR", str(Path.home() / ".aasp")))
           base.mkdir(parents=True, exist_ok=True)
-
           data = json.loads(base64.b64decode(encoded).decode())
           cookies_file = base / f"cookies_{service}.json"
           cookies_file.write_text(json.dumps(data.get("cookies", [])))
@@ -80,19 +97,21 @@ jobs:
       - name: Write config
         run: |
           mkdir -p /home/runner/.aasp
-          cat > /home/runner/.aasp/config.json << 'ENDOFCONFIG'
-          {
-            "chave_aasp": "AASP_PLACEHOLDER",
-            "supabase_url": "SB_URL_PLACEHOLDER",
-            "supabase_service_role_key": "SB_KEY_PLACEHOLDER",
-            "ai_service": "SERVICE_PLACEHOLDER",
-            "txt_retention_days": 30
+          python3 -c "
+          import json, os
+          cfg = {
+            'chave_aasp': os.environ['AASP_CHAVE'],
+            'supabase_url': os.environ['SUPABASE_URL'],
+            'supabase_service_role_key': os.environ['SUPABASE_SERVICE_ROLE_KEY'],
+            'ai_service': os.environ['SERVICE'],
+            'txt_retention_days': 30,
           }
-          ENDOFCONFIG
-          sed -i "s|AASP_PLACEHOLDER|${{ secrets.AASP_CHAVE }}|g" /home/runner/.aasp/config.json
-          sed -i "s|SB_URL_PLACEHOLDER|${{ secrets.SUPABASE_URL }}|g" /home/runner/.aasp/config.json
-          sed -i "s|SB_KEY_PLACEHOLDER|${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}|g" /home/runner/.aasp/config.json
-          sed -i "s|SERVICE_PLACEHOLDER|${{ inputs.service }}|g" /home/runner/.aasp/config.json
+          open('/home/runner/.aasp/config.json','w').write(json.dumps(cfg))
+          "
+        env:
+          AASP_CHAVE:                ${{ secrets.AASP_CHAVE }}
+          SUPABASE_URL:              ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
       - name: Run analysis
         run: |
@@ -103,7 +122,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: debug-screenshots
-          path: |
-            /home/runner/.aasp/output/*.png
-            /home/runner/.aasp/*.png
+          path: /home/runner/.aasp/output/*.png
           if-no-files-found: ignore

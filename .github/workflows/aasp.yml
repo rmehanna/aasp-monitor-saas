@@ -47,6 +47,7 @@ jobs:
           CHATGPT_SESSION:  ${{ secrets.CHATGPT_SESSION }}
           DEEPSEEK_SESSION: ${{ secrets.DEEPSEEK_SESSION }}
           GEMINI_SESSION:   ${{ secrets.GEMINI_SESSION }}
+          SERVICE:          ${{ inputs.service }}
         run: |
           python3 - <<'EOF'
           import os, json, base64, sys
@@ -64,13 +65,10 @@ jobs:
 
           data = json.loads(base64.b64decode(encoded).decode())
 
-          # Salva cookies em arquivo JSON para ser carregado pelo script
           cookies_file = Path.home() / ".aasp" / f"cookies_{service}.json"
           cookies_file.write_text(json.dumps(data.get("cookies", [])))
           print(f"Sessão {service} restaurada: {len(data.get('cookies', []))} cookies.")
           EOF
-        env:
-          SERVICE: ${{ inputs.service }}
 
       - name: Write config
         run: |
